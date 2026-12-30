@@ -1,0 +1,131 @@
+import { readFileSync } from 'node:fs';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { collage } from '../src/collage';
+import { DAY, HOUR, dateRange, parseExifDate, parseFilename, parseOffset, roughDate } from '../src/dates';
+import { nameFor, search, setPlaces } from '../src/places';
+import { buildTimeline, findPhoto, paginate, segAt } from '../src/timeline';
+import { borrowPlaces, buildTrip, pickDefaults } from '../src/trip';
+import type { Edits, Photo } from '../src/types';
+
+beforeAll(() => setPlaces(readFileSync(new URL('../src/data/cities.txt', import.meta.url), 'utf8')));
+const T0 = Date.UTC(2024, 4, 3, 9);
+let n = 0;
+const photo = (t: number | null, at: [number, number] | null, more: Partial<Photo> = {}): Photo => ({
+  id: 'p' + n++, name: 'x.jpg', t, wall: t, precision: 'exact', timeSource: 'exif', lat: at?.[0] ?? null, lon: at?.[1] ?? null,
+  placeSource: at ? 'exif' : null, modified: 0, aspect: 1.5, score: 0, hash: '', ...more,
+});
+const stay = (count: number, start: number, at: [number, number]) => Array.from({ length: count }, (_, i) => photo(start + i * HOUR / 2, at));
+const none = (): Edits => ({ pick: {}, size: {}, stops: {} });
+const LIS: [number, number] = [38.71, -9.14], SIN: [number, number] = [38.79, -9.39], KYO: [number, number] = [35.01, 135.77], FJ: [number, number] = [-17.8, 177.4];
+
+describe('dates', () => {
+  it('reads camera, offset and filename dates', () => {
+    expect(parseExifDate('2024:05:03 10:22:11')).toBe(Date.UTC(2024, 4, 3, 10, 22, 11));
+    expect(parseExifDate('0000:00:00 00:00:00')).toBeNull();
+    expect(parseOffset('+09:30')).toBe(9.5 * HOUR);
+    expect(parseFilename('PXL_20240503_102211123.jpg')).toEqual({ wall: Date.UTC(2024, 4, 3, 10, 22, 11), precision: 'exact' });
+    expect(parseFilename('IMG-20240503-WA0007.jpg')).toEqual({ wall: Date.UTC(2024, 4, 3, 12), precision: 'day' });
+    expect(parseFilename('Screenshot 2024-05-03 at 10.22.11.png')?.wall).toBe(Date.UTC(2024, 4, 3, 10, 22, 11));
+    expect(parseFilename('DSC_0042.jpg')).toBeNull();
+    expect(parseFilename('20241399.jpg')).toBeNull();
+  });
+  it('keeps rough dates rough', () => {
+    expect(roughDate(2019).precision).toBe('year');
+    expect(dateRange(roughDate(2019).wall, roughDate(2019).wall, 'year')).toBe('2019');
+    expect(new Date(roughDate(2023, 2, 31).wall).getUTCDate()).toBe(28);
+    expect(dateRange(T0, T0 + 2 * DAY)).toBe('3 to 5 May 2024');
+  });
+});
+
+describe('places', () => {
+  it('names by the city a traveller would say', () => {
+    expect(nameFor(...KYO)).toEqual({ name: 'Kyoto', country: 'Japan' });
+    expect(nameFor(...LIS).name).toMatch(/^Lisbon|Lisboa$/);
+  });
+  it('searches with country and without accents', () => {
+    expect(search('reykjavik')[0].cc).toBe('IS');
+    expect(search('Paris', 'US')[0].cc).toBe('US');
+    expect(search('Paris, France')[0].cc).toBe('FR');
+  });
+});
+
+describe('trip', () => {
+  it('finds dense places and folds a thin day trip into the stay around it', () => {
+    const photos = [...stay(12, T0, LIS), ...stay(1, T0 + DAY, SIN), ...stay(9, T0 + 2 * DAY, LIS), ...stay(20, T0 + 9 * DAY, KYO), ...stay(8, T0 + 14 * DAY, FJ)];
+    const far = [[10, 10], [11, 40], [12, 70], [13, 100]].map((c, i) => photo(T0 + 5 * DAY + i * HOUR, c as [number, number]));
+    const t = buildTrip([...photos, ...far], none());
+    expect(t.stops.map(s => s.photos.length)).toEqual([22, 20, 8]);
+    expect(t.quiet.length).toBe(4);
+    const e = none(); e.stops[far[1].id] = { include: true };
+    expect(buildTrip([...photos, ...far], e).stops.length).toBe(4);
+    e.target = 1; delete e.stops[far[1].id];
+    expect(buildTrip([...photos, ...far], e).stops.length).toBe(1);
+  });
+  it('counts a burst once', () => {
+    const burst = Array.from({ length: 30 }, (_, i) => photo(T0 + i * 1000, LIS));
+    expect(buildTrip(burst, none()).stops[0].density).toBe(1);
+  });
+  it('borrows a place only from a photo close in time', () => {
+    const near = photo(T0 + HOUR, null), late = photo(T0 + 9 * HOUR, null);
+    borrowPlaces([photo(T0, LIS), near, late]);
+    expect(near.lat).toBe(LIS[0]);
+    expect(near.placeSource).toBe('nearby');
+    expect(late.lat).toBeNull();
+  });
+  it('joins a rough date to a dated stay at the same place', () => {
+    const r = roughDate(2024);
+    const t = buildTrip([...stay(5, T0, LIS), ...stay(5, T0 + 9 * DAY, KYO), photo(r.wall, KYO, { wall: r.wall, precision: 'year' })], none());
+    expect(t.stops.map(s => s.photos.length)).toEqual([5, 6]);
+  });
+  it('respects picks, sizes, names and the period', () => {
+    const photos = [...stay(40, T0, LIS), ...stay(5, T0 + 9 * DAY, KYO)];
+    const base = buildTrip(photos, none());
+    const out = base.stops[0].shown[0].photo.id;
+    const e = none();
+    e.pick[out] = false; e.size[base.stops[0].shown[1].photo.id] = 4; e.stops[photos[3].id] = { name: 'Home' };
+    const t = buildTrip(photos, e);
+    expect(t.stops[0].shown.some(s => s.photo.id === out)).toBe(false);
+    expect(t.stops[0].shown[0].size).toBe(4);
+    expect(t.stops[0].name).toBe('Home');
+    expect(buildTrip(photos, { ...none(), from: T0 + 5 * DAY }).stops.length).toBe(1);
+  });
+  it('skips near-identical frames', () => {
+    expect(pickDefaults(Array.from({ length: 30 }, (_, i) => photo(T0 + i, LIS, { hash: '0'.repeat(64) }))).length).toBe(1);
+  });
+  it('survives nothing at all', () => {
+    expect(buildTrip([], none()).stops).toEqual([]);
+    expect(buildTimeline([]).dur).toBe(0);
+  });
+});
+
+describe('collage', () => {
+  it('fills the box without overlap, and barely crops', () => {
+    const items = [1.5, 0.66, 1.5, 1.33, 0.75].map((aspect, i) => ({ aspect, weight: i ? 1 : 2.2 }));
+    const r = collage(items, 900, 600);
+    r.forEach((a, i) => {
+      expect(Math.abs(Math.log(a.w / a.h / items[i].aspect))).toBeLessThanOrEqual(0.3);
+      expect(a.x).toBeGreaterThanOrEqual(-1e-6);
+      expect(a.y + a.h).toBeLessThanOrEqual(600 + 1e-6);
+      r.slice(i + 1).forEach(b => expect(a.x + a.w <= b.x + 1e-6 || b.x + b.w <= a.x + 1e-6 || a.y + a.h <= b.y + 1e-6 || b.y + b.h <= a.y + 1e-6).toBe(true));
+    });
+    expect(r.reduce((s, a) => s + a.w * a.h, 0)).toBeGreaterThan(0.75 * 900 * 600);
+  });
+  it('gives a heavier photo more room', () => {
+    const area = (w: number) => { const r = collage([1.5, 1.5, 1.5, 1.5].map((aspect, i) => ({ aspect, weight: i ? 1 : w })), 900, 600)[0]; return r.w * r.h; };
+    expect(area(2.2)).toBeGreaterThan(area(1));
+    expect(area(1)).toBeGreaterThan(area(0.45));
+  });
+});
+
+describe('timeline', () => {
+  it('is gapless, and pages hold every photo once', () => {
+    const trip = buildTrip([...stay(60, T0, LIS), ...stay(9, T0 + 9 * DAY, KYO)], none());
+    const tl = buildTimeline(trip.stops);
+    tl.segs.reduce((end, s) => { expect(s.t0).toBeCloseTo(end); return s.t0 + s.dur; }, 0);
+    expect(tl.segs.map(s => s.kind)).toEqual(['intro', 'stop', 'fly', 'stop', 'outro']);
+    expect(paginate(trip.stops[0].shown).flat()).toEqual(trip.stops[0].shown);
+    const id = trip.stops[1].shown[0].photo.id;
+    const seg = segAt(tl, findPhoto(tl, id)!);
+    expect(seg.kind === 'stop' && seg.stop).toBe(1);
+  });
+});

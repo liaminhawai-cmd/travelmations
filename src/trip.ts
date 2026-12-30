@@ -1,0 +1,171 @@
+import { HOUR, dateRange, slack } from './dates';
+import { centre, clamp, km } from './geo';
+import { nameFor } from './places';
+import type { Edits, Photo, Size, Stop, Visit } from './types';
+
+export type Placed = Photo & { t: number; wall: number; lat: number; lon: number };
+export const isPlaced = (p: Photo): p is Placed => p.t !== null && p.wall !== null && p.lat !== null && p.lon !== null;
+
+/** A burst of ten frames is one moment, not ten. */
+const BURST = 40_000;
+/** Longest gap over which one photo may borrow another's location without asking. */
+const BORROW = 2 * HOUR;
+export const MAX_AUTO_STOPS = 16;
+
+/** Photos with a time but no place take the place of a photo shot shortly before or after. */
+export function borrowPlaces(photos: Photo[]) {
+  const known = photos.filter(p => isPlaced(p) && p.precision === 'exact' && p.placeSource !== 'nearby').sort((a, b) => a.t! - b.t!);
+  if (!known.length) return;
+  for (const p of photos) {
+    if (p.lat !== null || p.t === null || p.precision !== 'exact') continue;
+    const near = nearestInTime(known, p.t);
+    if (near && Math.abs(near.t! - p.t) <= BORROW) {
+      p.lat = near.lat; p.lon = near.lon; p.placeName = near.placeName; p.placeSource = 'nearby';
+    }
+  }
+}
+export function nearestInTime(sorted: Photo[], t: number): Photo | undefined {
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m].t! < t) lo = m + 1; else hi = m; }
+  const a = sorted[lo - 1], b = sorted[lo];
+  return !a ? b : !b ? a : t - a.t! <= b.t! - t ? a : b;
+}
+
+/** How far apart two photos can be and still count as one place. Grows with the size of the trip. */
+export function reach(photos: Placed[]) {
+  const c = centre(photos);
+  const d = photos.map(p => km(c, p)).sort((a, b) => a - b);
+  return clamp((d[Math.floor(d.length * 0.95)] ?? 0) * 0.03, 2, 60);
+}
+
+function visit(photos: Placed[]): Visit {
+  let density = 0, last = -Infinity;
+  for (const p of photos) {
+    if (p.precision !== 'exact' || p.t - last > BURST) density++;
+    last = p.t;
+  }
+  return { photos, ...centre(photos), density };
+}
+
+/** Splits the photos, in time order, into stays in one place. */
+export function findVisits(all: Placed[], R: number): Visit[] {
+  const visits: Visit[] = [];
+  const byTime = (a: Placed, b: Placed) => a.t - b.t || a.lat - b.lat || a.lon - b.lon;
+  let cur: Placed[] = [], c = { lat: 0, lon: 0 };
+  for (const p of all.filter(p => slack[p.precision] < 2 * 24 * HOUR).sort(byTime)) {
+    if (cur.length && km(c, p) > R) { visits.push(visit(cur)); cur = []; }
+    cur.push(p);
+    // Running mean is plenty at this scale, except across the date line.
+    const n = cur.length;
+    c = n === 1 || Math.abs(p.lon - c.lon) > 90 ? { lat: p.lat, lon: p.lon } : { lat: c.lat + (p.lat - c.lat) / n, lon: c.lon + (p.lon - c.lon) / n };
+  }
+  if (cur.length) visits.push(visit(cur));
+
+  // "Sometime in 2019" joins a dated stay at the same place if there is one, else stands alone.
+  const loose: { photos: Placed[]; at: Placed }[] = [];
+  for (const p of all.filter(p => slack[p.precision] >= 2 * 24 * HOUR).sort(byTime)) {
+    const s = slack[p.precision];
+    const i = visits.findIndex(v => km(v, p) <= R && (v.photos[0].t ?? 0) - s <= p.t && (v.photos.at(-1)!.t ?? 0) + s >= p.t);
+    if (i >= 0) { visits[i] = visit([...(visits[i].photos as Placed[]), p]); continue; }
+    const g = loose.find(g => km(g.at, p) <= R && Math.abs(g.at.t - p.t) <= s);
+    if (g) g.photos.push(p); else loose.push({ photos: [p], at: p });
+  }
+  return [...visits, ...loose.map(g => visit(g.photos))].sort((a, b) => a.photos[0].t! - b.photos[0].t!);
+}
+
+/** Joins neighbours in the list that are the same place, so a dropped day trip leaves one stay, not two. */
+function joinNeighbours(visits: Visit[], R: number): Visit[] {
+  const out: Visit[] = [];
+  for (const v of visits) {
+    const last = out.at(-1);
+    if (last && km(last, v) <= R) out[out.length - 1] = visit([...last.photos, ...v.photos] as Placed[]);
+    else out.push(v);
+  }
+  return out;
+}
+
+const hamming = (a: string, b: string) => {
+  let n = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
+  return n;
+};
+export const showCount = (n: number) => (n <= 5 ? n : clamp(Math.round(1.6 * Math.sqrt(n)), 5, 14));
+
+/** Even spread through the stay, best frame of each slice, near-duplicates skipped. */
+export function pickDefaults(photos: Photo[]): Photo[] {
+  const k = showCount(photos.length);
+  const out: Photo[] = [];
+  for (let i = 0; i < k; i++) {
+    const slice = photos.slice(Math.floor((i * photos.length) / k), Math.floor(((i + 1) * photos.length) / k)).sort((a, b) => b.score - a.score);
+    const fresh = slice.find(p => !p.hash || !out.some(o => o.hash && hamming(o.hash, p.hash) < 7));
+    if (fresh) out.push(fresh);
+    else if (!out.length) out.push(slice[0]);
+  }
+  return out;
+}
+
+function makeStop(v: Visit, edits: Edits): Stop {
+  const override = v.photos.map(p => edits.stops[p.id]).find(o => o?.name !== undefined);
+  const auto = nameFor(v.lat, v.lon);
+  // A name the user typed for the place wins over the nearest town.
+  const typed = v.photos.find(p => p.placeName)?.placeName?.split(', ');
+  const auto2 = typed ? { name: typed[0], country: typed.slice(1).join(', ') } : auto;
+  const defaults = new Set(pickDefaults(v.photos));
+  const chosen = v.photos.filter(p => edits.pick[p.id] ?? defaults.has(p));
+  const best = chosen.length >= 3 ? chosen.reduce((a, b) => (b.score > a.score ? b : a)) : null;
+  const first = v.photos[0], last = v.photos.at(-1)!;
+  const rough = v.photos.reduce((m, p) => (slack[p.precision] < slack[m] ? p.precision : m), first.precision);
+  return {
+    ...v,
+    key: first.id,
+    name: override?.name || auto2.name,
+    country: auto2.country,
+    dates: dateRange(first.wall!, last.wall!, rough),
+    shown: chosen.map(photo => ({ photo, size: edits.size[photo.id] ?? ((photo === best ? 3 : 2) as Size) })),
+  };
+}
+
+export interface Trip { stops: Stop[]; quiet: Stop[]; total: number; autoTarget: number; maxTarget: number; from: number; to: number; title: string }
+
+const included = (v: Visit, edits: Edits) => v.photos.map(p => edits.stops[p.id]?.include).find(x => x !== undefined);
+
+export function buildTrip(photos: Photo[], edits: Edits): Trip {
+  const placed = photos.filter(isPlaced);
+  const walls = placed.map(p => p.wall).sort((a, b) => a - b);
+  const from = walls[0] ?? 0, to = walls.at(-1) ?? 0;
+  const inRange = placed.filter(p => p.wall >= (edits.from ?? -Infinity) && p.wall <= (edits.to ?? Infinity));
+  const R = inRange.length ? reach(inRange) : 1;
+  const raw = joinNeighbours(findVisits(inRange, R), R);
+
+  // Passing places first: a couple of frames from a train window is not a stop, unless that is all there is.
+  const enough = raw.length <= 6 ? 1 : 3;
+  const forced = (v: Visit) => included(v, edits) === true;
+  const banned = (v: Visit) => included(v, edits) === false;
+  const major = joinNeighbours(raw.filter(v => v.density >= enough || forced(v)), R);
+  const pool = major.length ? major : raw;
+  const autoTarget = Math.min(pool.length, MAX_AUTO_STOPS);
+  const want = edits.target ?? autoTarget;
+  const ranked = [...pool].sort((a, b) => +forced(b) - +forced(a) || b.density - a.density);
+  const keep = new Set(ranked.slice(0, Math.max(want, ranked.filter(forced).length)).filter(v => !banned(v)));
+  const kept = joinNeighbours(pool.filter(v => keep.has(v)), R);
+  const used = new Set(kept.flatMap(v => v.photos));
+  const quiet = raw.filter(v => !v.photos.every(p => used.has(p)));
+
+  const stops = kept.map(v => makeStop(v, edits)).filter(s => s.shown.length);
+  // A stop with every photo switched off still has to be reachable in the editor.
+  const empty = kept.map(v => makeStop(v, edits)).filter(s => !s.shown.length);
+  return {
+    stops, quiet: [...quiet.map(v => makeStop(v, edits)), ...empty], total: inRange.length,
+    autoTarget, maxTarget: pool.length, from, to,
+    title: edits.title || autoTitle(stops),
+  };
+}
+
+function autoTitle(stops: Stop[]): string {
+  const c = [...new Set(stops.map(s => s.country).filter(Boolean))];
+  if (stops.length === 1) return stops[0].name;
+  if (c.length === 1) return c[0];
+  if (c.length === 2) return `${c[0]} and ${c[1]}`;
+  if (c.length === 3) return `${c[0]}, ${c[1]} and ${c[2]}`;
+  return c.length ? `${stops.length} stops, ${c.length} countries` : 'Your trip';
+}

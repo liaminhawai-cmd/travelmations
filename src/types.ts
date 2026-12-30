@@ -1,0 +1,59 @@
+export type Precision = 'exact' | 'day' | 'month' | 'year';
+/** Where a detail came from. "nearby" is a guess from another photo taken close in time. */
+export type Source = 'exif' | 'sidecar' | 'filename' | 'nearby' | 'user';
+
+export interface Photo {
+  id: string;
+  name: string;
+  /** Instant, UTC ms. Used for ordering. */
+  t: number | null;
+  /** Local clock time where it was taken, stored as if UTC. Used for display. */
+  wall: number | null;
+  precision: Precision;
+  timeSource: Source | null;
+  lat: number | null;
+  lon: number | null;
+  placeSource: Source | null;
+  /** Set when the user picked the place by name. */
+  placeName?: string;
+  /** File modification date: only ever offered as a hint. */
+  modified: number;
+  aspect: number;
+  score: number;
+  hash: string;
+  thumb?: Blob;
+  view?: Blob;
+  /** The original, kept only until it has been resized. */
+  file?: File;
+}
+
+/** 1 small, 2 medium, 3 large, 4 a page to itself. */
+export type Size = 1 | 2 | 3 | 4;
+
+/** Everything the user changed, kept apart from the photos so it can be undone or reset. */
+export interface Edits {
+  title?: string;
+  from?: number;
+  to?: number;
+  target?: number;
+  pick: Record<string, boolean>;
+  size: Record<string, Size>;
+  /** Keyed by a photo id: applies to whichever stop holds that photo. */
+  stops: Record<string, { name?: string; include?: boolean }>;
+}
+
+export interface Visit {
+  photos: Photo[];
+  lat: number;
+  lon: number;
+  /** Photos counted after collapsing bursts. */
+  density: number;
+}
+
+export interface Stop extends Visit {
+  key: string;
+  name: string;
+  country: string;
+  dates: string;
+  shown: { photo: Photo; size: Size }[];
+}

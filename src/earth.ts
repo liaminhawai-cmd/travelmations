@@ -1,0 +1,155 @@
+// The satellite globe: one shader that turns each pixel back into a latitude and longitude.
+// NASA Blue Marble throughout: a 4096-wide map for the whole sphere, plus a sharper patch around each stop.
+
+export interface Camera { lat: number; lon: number; /** Globe radius and centre, CSS px. */ R: number; cx: number; cy: number }
+
+const TILES = 16, TILE = 1024, SPAN = 3;
+const RAD = Math.PI / 180;
+export const mercX = (lon: number) => lon / 360 + 0.5;
+export const mercY = (lat: number) => (1 - Math.asinh(Math.tan(Math.max(-85, Math.min(85, lat)) * RAD)) / Math.PI) / 2;
+
+const VERT = `#version 300 es
+in vec2 p; void main(){gl_Position=vec4(p,0.,1.);}`;
+const FRAG = `#version 300 es
+precision highp float;
+uniform vec2 size, centre; uniform float R; uniform vec2 view;
+uniform sampler2D world, near0, near1; uniform vec3 box0, box1; uniform vec2 mixN;
+out vec4 o;
+const float PI=3.14159265359;
+vec3 patchOf(sampler2D s, vec3 box, float k, float lon, float lat, vec3 base){
+  if(k<=0.||abs(lat)>1.48) return base;
+  vec2 m=vec2(lon/(2.*PI)+.5,(1.-log(tan(lat)+1./cos(lat))/PI)/2.);
+  vec2 u=vec2(fract(m.x-box.x),m.y-box.y)/box.z;
+  if(u.x>1.||u.y<0.||u.y>1.) return base;
+  vec2 e=min(u,1.-u);
+  return mix(base,texture(s,u).rgb,k*smoothstep(0.,.12,min(e.x,e.y)));
+}
+void main(){
+  vec2 q=(vec2(gl_FragCoord.x,size.y-gl_FragCoord.y)-centre)/R; q.y=-q.y;
+  float r=length(q), px=1.5/R;
+  vec3 sky=mix(vec3(.030,.075,.165),vec3(.085,.235,.42),smoothstep(1.,.0,gl_FragCoord.y/size.y));
+  float h=max(0.,r-1.);
+  vec3 halo=vec3(.42,.72,1.)*(.62*exp(-h*22.)+.22*exp(-h*5.))*(.72+.4*dot(normalize(q+1e-5),normalize(vec2(-.5,.8))));
+  vec3 col=sky+halo;
+  if(r<1.){
+    float z=sqrt(1.-r*r), c=cos(view.y), s=sin(view.y);
+    float y=q.y*c+z*s, zz=z*c-q.y*s;
+    float lat=asin(clamp(y,-1.,1.)), lon=view.x+atan(q.x,zz);
+    lon=mod(lon+PI,2.*PI)-PI;
+    vec3 g=textureLod(world,vec2(lon/(2.*PI)+.5,.5-lat/PI),0.).rgb;
+    g=patchOf(near0,box0,mixN.x,lon,lat,g);
+    g=patchOf(near1,box1,mixN.y,lon,lat,g);
+    g=pow(g,vec3(.80))*1.10;
+    float l=max(0.,dot(vec3(q,z),normalize(vec3(-.45,.5,.95))));
+    g*=.38+.74*l;
+    g+=vec3(.35,.62,.95)*pow(1.-z,3.)*.75;
+    col=mix(g,col,smoothstep(1.-px,1.,r));
+  }
+  o=vec4(col,1.);
+}`;
+
+interface Patch { tex: WebGLTexture; x: number; y: number; ready: number }
+
+export class Earth {
+  private gl: WebGL2RenderingContext | null;
+  private u: Record<string, WebGLUniformLocation | null> = {};
+  private world: WebGLTexture | null = null;
+  private patches = new Map<string, Patch>();
+  private tiles = new Map<string, Promise<ImageBitmap | null>>();
+  ok = false;
+
+  constructor(readonly canvas: HTMLCanvasElement, private changed: () => void) {
+    const gl = (this.gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' }));
+    if (!gl) return;
+    const prog = gl.createProgram()!;
+    for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]] as const) {
+      const s = gl.createShader(type)!;
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(s)); return; }
+      gl.attachShader(prog, s);
+    }
+    gl.linkProgram(prog); gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'p');
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    for (const n of ['size', 'centre', 'R', 'view', 'world', 'near0', 'near1', 'box0', 'box1', 'mixN']) this.u[n] = gl.getUniformLocation(prog, n);
+    canvas.addEventListener('webglcontextlost', () => { this.ok = false; this.changed(); });
+    this.fetchImage('world').then(b => { if (b) { this.world = this.texture(b); b.close(); this.ok = true; this.changed(); } });
+  }
+
+  private fetchImage(name: string): Promise<ImageBitmap | null> {
+    return fetch(`./earth/${name}.jpg`).then(r => (r.ok ? r.blob() : Promise.reject())).then(b => createImageBitmap(b)).catch(() => null);
+  }
+  private texture(src: TexImageSource) {
+    const gl = this.gl!, t = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, gl.RGB, gl.UNSIGNED_BYTE, src);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return t;
+  }
+
+  /** Fetches the sharper ground around a stop. Call ahead of arrival; keeps the last few. */
+  prepare(lat: number, lon: number): string {
+    const x = Math.round(mercX(lon) * TILES - SPAN / 2), y = Math.max(0, Math.min(TILES - SPAN, Math.round(mercY(lat) * TILES - SPAN / 2)));
+    const key = `${x},${y}`;
+    if (this.gl && !this.patches.has(key)) {
+      const p: Patch = { tex: null!, x, y, ready: 0 };
+      this.patches.set(key, p);
+      this.build(p).catch(() => this.patches.delete(key));
+      while (this.patches.size > 4) {
+        const [old, q] = this.patches.entries().next().value!;
+        if (q.tex) this.gl.deleteTexture(q.tex);
+        this.patches.delete(old);
+      }
+    }
+    return key;
+  }
+  private async build(p: Patch) {
+    const size = Math.min(SPAN * TILE, this.gl!.getParameter(this.gl!.MAX_TEXTURE_SIZE)), step = size / SPAN;
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const x = c.getContext('2d')!;
+    await Promise.all(Array.from({ length: SPAN * SPAN }, async (_, i) => {
+      const cx = i % SPAN, cy = Math.floor(i / SPAN), name = `${p.y + cy}-${(p.x + cx + TILES) % TILES}`;
+      if (!this.tiles.has(name)) this.tiles.set(name, this.fetchImage(name));
+      const b = await this.tiles.get(name);
+      if (!b) throw new Error('tile ' + name);
+      x.drawImage(b, cx * step, cy * step, step, step);
+    }));
+    // Keep a dozen or so decoded tiles: neighbouring stops share them.
+    while (this.tiles.size > 18) { const [k, b] = this.tiles.entries().next().value!; b.then(b => setTimeout(() => b?.close(), 4000)); this.tiles.delete(k); }
+    p.tex = this.texture(c);
+    p.ready = performance.now();
+    this.changed();
+  }
+
+  /** True while a patch is still fading in, so the caller keeps drawing. */
+  render(cam: Camera, w: number, h: number, dpr: number, near: string[]): boolean {
+    const gl = this.gl;
+    if (!gl || !this.ok) return false;
+    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) { this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr); }
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    const u = this.u;
+    gl.uniform2f(u.size, this.canvas.width, this.canvas.height);
+    gl.uniform2f(u.centre, cam.cx * dpr, cam.cy * dpr);
+    gl.uniform1f(u.R, cam.R * dpr);
+    gl.uniform2f(u.view, cam.lon * RAD, cam.lat * RAD);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.world); gl.uniform1i(u.world, 0);
+    const mix = [0, 0];
+    let fading = false;
+    for (let i = 0; i < 2; i++) {
+      const p = near[i] ? this.patches.get(near[i]) : undefined;
+      gl.uniform1i(u['near' + i], i + 1);
+      gl.activeTexture(gl.TEXTURE1 + i);
+      gl.bindTexture(gl.TEXTURE_2D, p?.tex ?? this.world);
+      if (!p?.ready) continue;
+      mix[i] = Math.min(1, (performance.now() - p.ready) / 500);
+      if (mix[i] < 1) fading = true;
+      gl.uniform3f(u['box' + i], ((p.x % TILES) + TILES) % TILES / TILES, p.y / TILES, SPAN / TILES);
+    }
+    gl.uniform2f(u.mixN, mix[0], mix[1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return fading;
+  }
+}
