@@ -1,4 +1,28 @@
-import { defineConfig } from 'vite';
+import { createReadStream, existsSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vitest/config';
 
-// Relative paths, so the build works from any folder of any static host.
-export default defineConfig({ base: './', worker: { format: 'es' }, build: { chunkSizeWarningLimit: 3000 } });
+const root = fileURLToPath(new URL('.', import.meta.url));
+
+// GitHub Pages serves the root of the repository, so the build is written there: index.html and assets/.
+// earth/ already lives there and is shared by the built site and the dev server.
+export default defineConfig(({ command, mode }) => ({
+  root: 'app',
+  base: './',
+  publicDir: false as const,
+  worker: { format: 'es' as const },
+  build: { outDir: '..', emptyOutDir: false, chunkSizeWarningLimit: 3000 },
+  test: { root },
+  plugins: [{
+    name: 'earth-tiles',
+    configureServer(server) {
+      server.middlewares.use('/earth', (req, res, next) => {
+        const file = `${root}earth/${(req.url ?? '').slice(1)}`;
+        if (!/^\/[\w-]+\.jpg$/.test(req.url ?? '') || !existsSync(file)) return next();
+        res.setHeader('Content-Type', 'image/jpeg');
+        createReadStream(file).pipe(res);
+      });
+    },
+    buildStart() { if (command === 'build' && mode === 'production') rmSync(`${root}assets`, { recursive: true, force: true }); },
+  }],
+}));

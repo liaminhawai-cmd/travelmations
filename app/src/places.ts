@@ -1,6 +1,6 @@
 import { clamp, km } from './geo';
 
-export interface Place { name: string; cc: string; lat: number; lon: number; pop: number; key: string }
+export interface Place { name: string; cc: string; lat: number; lon: number; pop: number; key: string; /** US only, where one name covers a dozen towns. */ state?: string }
 
 let places: Place[] = [];
 export const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -9,8 +9,8 @@ export const countryName = (cc: string) => (cc ? regions.of(cc) ?? cc : '');
 
 export function setPlaces(raw: string) {
   places = raw.split('\n').map(row => {
-    const [name, cc, lat, lon, pop] = row.split('|');
-    return { name, cc, lat: +lat, lon: +lon, pop: +pop, key: fold(name) };
+    const [name, cc, lat, lon, pop, state] = row.split('|');
+    return { name, cc, lat: +lat, lon: +lon, pop: +pop, key: fold(name), state };
   });
 }
 export async function loadPlaces() {
@@ -20,6 +20,7 @@ export async function loadPlaces() {
 export function countries(): { cc: string; name: string }[] {
   return [...new Set(places.map(p => p.cc))].map(cc => ({ cc, name: countryName(cc) })).sort((a, b) => a.name.localeCompare(b.name));
 }
+export const placeLabel = (p: Place) => [p.name, p.state, countryName(p.cc)].filter((s, i, a) => s && a.indexOf(s) === i).join(', ');
 /** The biggest town stands in for a country when that is all the user remembers. */
 export const mainTown = (cc: string) => places.find(p => p.cc === cc);
 

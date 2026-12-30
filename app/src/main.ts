@@ -1,0 +1,406 @@
+import '@fontsource-variable/overpass';
+import './style.css';
+import { $, h, plural } from './dom';
+import { askDetails } from './details';
+import { Editor, SIZES } from './editor';
+import { fromDrop, fromInput, readPhotos, type Found } from './importer';
+import { LANES, each, forgetUrls, process, thumbUrl } from './images';
+import { groupMissing, type Group } from './missing';
+import { loadPlaces, nameFor } from './places';
+import { Player } from './player';
+import { PLACES, samplePhotos } from './sample';
+import { buildTimeline, findPhoto, segAt, settled } from './timeline';
+import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
+import * as store from './store';
+import type { Edits, Photo, Size, Stop } from './types';
+
+const fresh = (): Edits => ({ pick: {}, size: {}, stops: {} });
+let photos: Photo[] = [], edits = fresh(), trip: Trip = buildTrip([], edits);
+let isSample = false, busy = false, skipped = new Set<string>();
+const undos: (() => void)[] = [];
+const player = new Player($('view') as HTMLCanvasElement);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---------- views ----------
+type View = 'home' | 'work' | 'play';
+function view(v: View) {
+  document.body.dataset.view = v;
+  $('work').hidden = v !== 'work';
+  if (v !== 'play') editing(false);
+  // Resizing photos needs the processor more than the backdrop does.
+  if (v === 'work') player.pause();
+  measure();
+  if (v === 'home') landing();
+}
+const measure = () => { player.bottom = document.body.dataset.view === 'play' && !document.body.classList.contains('quiet') ? $('bar').offsetHeight : 0; player.draw(); };
+new ResizeObserver(measure).observe($('bar'));
+
+function landing() {
+  const stops = [...PLACES, PLACES[0]].map((p, i) => ({ ...p, key: 'l' + i, name: '', country: '', dates: '', shown: [], photos: [], density: 0 }) as unknown as Stop);
+  player.mode = 'landing';
+  player.time = 0;
+  player.set(stops, { segs: [{ kind: 'intro', t0: 0, dur: 63 }], dur: 63 }, '');
+  player.time = 13;
+  if (calm) player.pause(); else player.play();
+  store.countSaved().then(n => { $('resume').hidden = !n; $('resume').textContent = `Carry on with your trip (${plural(n, 'photo')})`; });
+}
+
+let toastTimer = 0;
+function toast(text: string, ms = 6000) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { $('toast').hidden = true; }, ms);
+}
+function progress(text: string, k: number) { $('work-text').textContent = text; ($('work-bar') as HTMLProgressElement).value = k; }
+
+// ---------- trip ----------
+const openMissing = () => groupMissing(photos).filter(g => !g.photos.every(p => skipped.has(p.id)));
+const missingCount = () => photos.filter(p => p.lat === null || p.t === null).length;
+
+function rebuild() {
+  const seg = player.mode === 'trip' && player.tl.dur ? segAt(player.tl, player.time) : null;
+  const anchor = player.selected ?? (seg?.kind === 'stop' ? seg.spreads.find(s => player.time < s.t0 + s.dur)?.items[0]?.photo.id : undefined);
+  const wasPlaying = player.playing;
+  trip = buildTrip(photos, edits);
+  const tl = buildTimeline(trip.stops);
+  player.mode = 'trip';
+  player.set(trip.stops, tl, trip.title);
+  const t = anchor ? findPhoto(tl, anchor) : null;
+  if (t !== null && !wasPlaying) player.time = t;
+  else if (anchor && player.selected && t === null) player.selected = null;
+  drawTrack(); editor.render(); tick(); tools();
+  const n = missingCount();
+  $('missing').hidden = !n;
+  $('missing').textContent = `${plural(n, 'photo')} to place`;
+}
+
+function remember(undo: () => void) { undos.push(undo); if (undos.length > 100) undos.shift(); }
+function change(edit: (e: Edits) => void) {
+  const before = JSON.stringify(edits);
+  edit(edits);
+  if (JSON.stringify(edits) === before) return;
+  remember(() => { edits = JSON.parse(before); });
+  save(); rebuild();
+}
+let saveTimer = 0;
+function save() { if (isSample) return; clearTimeout(saveTimer); saveTimer = window.setTimeout(() => store.saveEdits(edits), 300); }
+
+function reset() {
+  player.pause(); player.forget(); forgetUrls();
+  photos = []; edits = fresh(); undos.length = 0; skipped = new Set(); isSample = false; editor.open = null;
+}
+
+// ---------- import ----------
+async function add(found: Found[]) {
+  if (busy) return toast('Still reading the last lot. Try again in a moment.');
+  if (!found.length) return toast('Nothing in there to read.');
+  busy = true;
+  if (isSample) reset();
+  const had = photos.length;
+  player.pause(); player.selected = null;
+  try {
+    if (!had && await store.countSaved()) ({ photos, edits } = await restore());
+    view('work'); progress('Reading dates and places', 0);
+    const [got] = await Promise.all([
+      readPhotos(found, new Set(photos.map(p => p.id)), (n, all) => progress(`Reading dates and places: ${n} of ${all}`, (n / all) * 0.3)),
+      loadPlaces(),
+    ]);
+    if (!got.photos.length) {
+      toast(got.repeats ? 'Those photos are already in the trip.' : got.movies || got.raw ? 'Only photos can be used for now, not videos or raw camera files.' : 'No photos in there.');
+      view(photos.length ? 'play' : 'home');
+      if (photos.length) rebuild();
+      return;
+    }
+    photos = [...photos, ...got.photos];
+    borrowPlaces(photos);
+
+    // Resize the likely picks first, so the trip can start before a thousand photos are done.
+    const first = new Set<Photo>();
+    for (const s of buildTrip(photos, edits).stops) {
+      const waiting = s.photos.filter(p => p.file), n = Math.min(waiting.length, showCount(s.photos.length) * 3);
+      for (let i = 0; i < n; i++) first.add(waiting[Math.floor((i * waiting.length) / n)]);
+    }
+    const ranked = new Set(first);
+    for (const g of groupMissing(photos)) g.photos.slice(0, 60).forEach(p => p.file && first.add(p));
+    const broken: Photo[] = [];
+    const run = async (p: Photo) => {
+      try { await process(p, ranked.has(p) || p.lat === null || p.t === null); if (!isSample) await store.savePhotos([p]); } catch { broken.push(p); }
+    };
+    let n = 0;
+    await each([...first], LANES, async p => { await run(p); progress(`Preparing pictures: ${++n} of ${first.size}`, 0.3 + (n / first.size) * 0.7); });
+    const drop = () => { if (broken.length) { const b = new Set(broken); photos = photos.filter(p => !b.has(p)); } };
+    drop();
+    const notes = [`Added ${plural(got.photos.length - broken.length, 'photo')}.`];
+    if (got.repeats) notes.push(`${got.repeats} already here.`);
+    if (got.movies) notes.push(`${plural(got.movies, 'video')} skipped.`);
+    if (got.raw) notes.push(`${plural(got.raw, 'raw file')} skipped.`);
+    if (broken.length) notes.push(`${broken.length} could not be opened.`);
+    toast(notes.join(' '));
+
+    view('play'); rebuild();
+    if (openMissing().length) fixMissing(() => begin()); else begin();
+
+    // The rest carry on behind the animation.
+    const rest = photos.filter(p => p.file);
+    const batch = photos;
+    each(rest, 2, run).then(() => {
+      if (!batch.some(p => photos.includes(p))) return;
+      const before = photos.length;
+      drop();
+      if (before !== photos.length) rebuild(); else editor.render();
+      if (store.storageFailed) toast('This browser would not save the trip, so it will be gone when you close the page.');
+    });
+  } catch (err) {
+    console.error(err);
+    toast('Something went wrong reading those photos. Try a smaller batch.');
+    view(photos.length ? 'play' : 'home');
+  } finally { busy = false; }
+}
+function begin() {
+  if (!trip.stops.length) { view('home'); toast('Nothing to fly to yet: the photos need a place and a date first.'); return; }
+  player.time = 0;
+  tick();
+  if (!calm) player.play();
+}
+async function restore() {
+  const saved = await store.load();
+  return { photos: saved.photos, edits: { ...fresh(), ...(saved.edits ?? {}) } };
+}
+async function resume() {
+  view('work'); progress('Opening your trip', 0.5);
+  await loadPlaces();
+  reset();
+  ({ photos, edits } = await restore());
+  view('play'); rebuild();
+  if (!trip.stops.length && openMissing().length) fixMissing(() => begin()); else begin();
+}
+async function sample() {
+  view('work'); progress('Drawing a sample trip', 0.4);
+  const [s] = await Promise.all([samplePhotos(), loadPlaces()]);
+  reset();
+  photos = s; isSample = true;
+  view('play'); rebuild(); begin();
+}
+
+// ---------- missing details ----------
+function afterDetails(undo: () => void, list: Photo[]) {
+  remember(() => { undo(); if (!isSample) store.savePhotos(list); });
+  if (!isSample) store.savePhotos(list);
+  rebuild();
+}
+/** Photos already placed, wearing a readable name, to suggest as answers. */
+function named(): Photo[] {
+  return [...trip.stops, ...trip.quiet].flatMap(s => {
+    const label = [s.name, s.country !== s.name && s.country].filter(Boolean).join(', ');
+    return s.photos.map(p => ({ ...p, placeName: p.placeName ?? label }));
+  });
+}
+
+const here = (p: Photo) => { if (p.lat === null || p.lon === null) return ''; if (p.placeName) return p.placeName; const n = nameFor(p.lat, p.lon); return [n.name, n.country !== n.name && n.country].filter(Boolean).join(', '); };
+
+function fixMissing(done: () => void) {
+  const dialog = $('fix') as HTMLDialogElement;
+  player.pause();
+  const shut = () => { dialog.close(); rebuild(); done(); };
+  const next = () => {
+    const groups = openMissing(), g = groups[0];
+    if (!g) return shut();
+    const n = g.photos.length, what = g.place && g.time ? 'where and when' : g.place ? 'where' : 'when';
+    const stripped = photos.length > 8 && photos.filter(p => p.lat === null).length > photos.length * 0.6;
+    askDetails(dialog, {
+      here: here(g.photos[0]), group: { ...g, photos: g.photos.slice(0, 60) }, all: named(), title: n === 1 ? `${cap(what)} was this one taken?` : `${cap(what)} were these ${n} taken?`,
+      intro: [groups.length > 1 ? `${plural(groups.length, 'batch').replace('batchs', 'batches')} to go.` : '', stripped ? 'Most of these arrived without a location. Phone photo pickers often strip it: on iPhone tap Options in the picker and turn Location on, on Android pick through Browse or Files.' : ''].filter(Boolean).join(' ') || undefined,
+      skip: groups.length > 1 ? 'Skip these' : 'Skip',
+      onSave: undo => { afterDetails(undo, g.photos); next(); },
+      onSkip: () => { g.photos.forEach(p => skipped.add(p.id)); next(); },
+      onClose: shut,
+    });
+  };
+  if (!openMissing().length) skipped.clear();
+  next();
+}
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+function details(list: Photo[]) {
+  const dialog = $('fix') as HTMLDialogElement;
+  const at = named(), g: Group = { photos: list, place: true, time: true };
+  askDetails(dialog, {
+    here: here(list[0]), group: g, all: at.filter(p => !list.some(l => l.id === p.id)), title: 'Change place or date', skip: 'Cancel',
+    onSave: undo => { dialog.close(); afterDetails(undo, list); }, onSkip: () => dialog.close(), onClose: () => dialog.close(),
+  });
+}
+
+// ---------- editor ----------
+const editor = new Editor({
+  trip: () => trip, edits: () => edits, missing: missingCount, selected: () => player.selected, change,
+  undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0,
+  select: (p, stop) => {
+    player.pause();
+    player.selected = p?.id ?? null;
+    const t = findPhoto(player.tl, p?.id ?? stop?.shown[0]?.photo.id ?? '');
+    if (t !== null) player.seek(t);
+    editor.render(); tools();
+  },
+  details, fixMissing: () => fixMissing(() => {}), close: () => editing(false),
+  startOver: () => { reset(); store.clear().then(() => view('home')); },
+  plain: on => { if (on !== undefined) { player.plain = on; player.draw(); } return player.plain; },
+});
+function editing(on: boolean) {
+  $('panel').hidden = !on;
+  document.body.classList.toggle('editing', on);
+  $('edit').setAttribute('aria-expanded', String(on));
+  $('edit').textContent = on ? 'Close editor' : 'Edit';
+  if (!on) { player.selected = null; player.draw(); tools(); return; }
+  player.pause();
+  const seg = segAt(player.tl, player.time);
+  if (seg.kind === 'stop') { const s = seg.spreads.find(s => player.time < s.t0 + s.dur) ?? seg.spreads.at(-1)!; player.seek(settled(s)); }
+  editor.show(seg.kind === 'stop' ? trip.stops[seg.stop] : null);
+  document.querySelector('.place > button[aria-expanded=true]')?.scrollIntoView({ block: 'start' });
+}
+
+/** Size and remove buttons that sit on the chosen photo. */
+function tools() {
+  const box = $('tools'), id = player.selected, item = id ? trip.stops.flatMap(s => s.shown).find(s => s.photo.id === id) : null;
+  if (!item || player.playing) { box.hidden = true; return; }
+  const size = (d: number) => change(e => { e.size[id!] = Math.max(1, Math.min(4, item.size + d)) as Size; });
+  box.replaceChildren(
+    h('button', { disabled: item.size === 1, onclick: () => size(-1) }, 'Smaller'),
+    h('button', { disabled: item.size === 4, onclick: () => size(1), title: SIZES.find(s => s[0] === item.size + 1)?.[1] }, 'Bigger'),
+    h('button', { onclick: () => change(e => { e.pick[id!] = false; }) }, 'Take out'),
+    h('button', { onclick: () => details([item.photo]) }, 'Place or date'));
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const r = player.boxOf(id!);
+    box.hidden = !r;
+    if (!r) return;
+    const W = $('stage').clientWidth;
+    box.style.left = Math.max(8, Math.min(W - box.offsetWidth - 8, r.x + r.w / 2 - box.offsetWidth / 2)) + 'px';
+    box.style.top = Math.max(8, r.y + 12) + 'px';
+  }));
+}
+new ResizeObserver(() => tools()).observe($('stage'));
+
+// ---------- timeline ----------
+function drawTrack() {
+  const { segs, dur } = player.tl, pc = (t: number) => (t / dur) * 100 + '%';
+  $('segs').replaceChildren(...segs.flatMap(s => {
+    if (s.kind === 'fly') { const e = h('div', { className: 'seg fly' }); e.style.left = pc(s.t0); e.style.width = pc(s.dur); return [e]; }
+    if (s.kind !== 'stop') return [];
+    const stop = trip.stops[s.stop], n = Math.max(1, Math.min(stop.shown.length, Math.round(((s.dur / dur) * $('track').clientWidth) / 42)));
+    const e = h('div', { className: 'seg stop' }, Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })));
+    e.style.left = pc(s.t0); e.style.width = pc(s.dur);
+    const name = h('div', { className: 'name' }, stop.name);
+    name.dataset.stop = String(s.stop);
+    const after = segs.find(o => o.kind === 'stop' && o.t0 > s.t0);
+    name.style.left = pc(s.t0); name.style.width = `calc(${pc((after?.t0 ?? dur) - s.t0)} - 8px)`;
+    return [e, name];
+  }));
+  $('track').setAttribute('aria-valuemax', String(Math.round(dur)));
+}
+let trackWidth = 0;
+new ResizeObserver(() => { const w = $('track').clientWidth; if (Math.abs(w - trackWidth) > 40) { trackWidth = w; if (player.mode === 'trip') drawTrack(); } }).observe($('track'));
+
+let lastNow = -2;
+function tick() {
+  if (player.mode !== 'trip' || !player.tl.dur) return;
+  $('head').style.left = (player.time / player.tl.dur) * 100 + '%';
+  const seg = segAt(player.tl, player.time), i = seg.kind === 'stop' ? seg.stop : -1;
+  const label = seg.kind === 'stop' ? trip.stops[i].name : seg.kind === 'fly' ? `Flying to ${trip.stops[seg.to].name}` : trip.title;
+  $('play').textContent = player.playing ? 'Pause' : player.time >= player.tl.dur - 0.05 ? 'Replay' : 'Play';
+  if ($('now').textContent !== label) $('now').textContent = label;
+  const track = $('track');
+  track.setAttribute('aria-valuenow', String(Math.round(player.time))); track.setAttribute('aria-valuetext', label);
+  if (i !== lastNow) { lastNow = i; document.querySelectorAll<HTMLElement>('.name').forEach(e => e.classList.toggle('on', e.dataset.stop === String(i))); }
+}
+player.onTick = tick;
+
+{
+  const track = $('track');
+  let held = false, resumeAfter = false;
+  const to = (e: PointerEvent) => { const r = track.getBoundingClientRect(); player.selected = null; tools(); player.seek(((e.clientX - r.left) / r.width) * player.tl.dur); };
+  track.addEventListener('pointerdown', e => { held = true; resumeAfter = player.playing; player.playing = false; track.setPointerCapture(e.pointerId); to(e); });
+  track.addEventListener('pointermove', e => { if (held) to(e); });
+  const up = () => { if (!held) return; held = false; if (resumeAfter) player.play(); };
+  track.addEventListener('pointerup', up); track.addEventListener('pointercancel', up);
+  track.addEventListener('wheel', e => { e.preventDefault(); player.pause(); player.selected = null; tools(); const unit = e.deltaMode === 1 ? 16 : 1; player.seek(player.time + ((e.deltaY + e.deltaX) * unit * player.tl.dur) / 6000); }, { passive: false });
+  track.addEventListener('keydown', e => {
+    const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key];
+    if (step) { e.preventDefault(); player.seek(player.time + step); }
+    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); player.seek(e.key === 'Home' ? 0 : player.tl.dur); }
+  });
+}
+
+// ---------- the stage: tap a photo to edit it, drag the globe to look around ----------
+{
+  const c = $('view');
+  const touches = new Map<number, { x: number; y: number }>();
+  let moved = 0;
+  const at = (e: MouseEvent) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const live = () => document.body.dataset.view === 'play';
+  c.addEventListener('pointerdown', e => { if (!live()) return; touches.set(e.pointerId, at(e)); moved = 0; c.setPointerCapture(e.pointerId); });
+  c.addEventListener('pointermove', e => {
+    const old = touches.get(e.pointerId), p = at(e);
+    if (!old) { if (live()) c.style.cursor = player.hit(p.x, p.y) ? 'pointer' : player.playing ? '' : 'grab'; return; }
+    moved += Math.hypot(p.x - old.x, p.y - old.y);
+    if (moved > 6) {
+      if (player.playing) player.pause();
+      player.selected = null; $('tools').hidden = true;
+      const other = [...touches].find(([id]) => id !== e.pointerId)?.[1];
+      if (other) player.spin(0, 0, Math.hypot(p.x - other.x, p.y - other.y) / Math.max(1, Math.hypot(old.x - other.x, old.y - other.y)));
+      else player.spin(p.x - old.x, p.y - old.y);
+    }
+    touches.set(e.pointerId, p);
+  });
+  const end = (e: PointerEvent) => {
+    if (!touches.delete(e.pointerId) || e.type !== 'pointerup' || moved > 6) return;
+    const p = at(e), d = player.hit(p.x, p.y);
+    if (d) {
+      player.pause(); player.selected = d.photo.id;
+      const stop = trip.stops.find(s => s.photos.includes(d.photo));
+      if (!$('panel').hidden && stop) editor.show(stop);
+      player.draw(); tools();
+    } else if (player.selected) { player.selected = null; player.draw(); tools(); editor.render(); } else player.toggle();
+  };
+  c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+  c.addEventListener('wheel', e => { if (!live()) return; e.preventDefault(); if (player.playing) player.pause(); player.selected = null; $('tools').hidden = true; player.spin(0, 0, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+}
+
+// ---------- buttons, drops, keys ----------
+const files = $('files') as HTMLInputElement, folder = $('folder') as HTMLInputElement;
+for (const input of [files, folder]) input.addEventListener('change', () => { const f = fromInput(input.files!); input.value = ''; if (f.length) add(f); });
+if (!('webkitdirectory' in folder)) $('pick-folder').hidden = true;
+$('pick-folder').onclick = () => folder.click();
+$('pick-files').onclick = () => files.click();
+$('add').onclick = () => files.click();
+$('sample').onclick = () => sample();
+$('resume').onclick = () => resume();
+$('play').onclick = () => { player.toggle(); tools(); };
+$('edit').onclick = () => editing(!!$('panel').hidden);
+$('missing').onclick = () => fixMissing(() => {});
+$('full').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => toast('Full screen is not available here.')); };
+
+let depth = 0;
+const carries = (e: DragEvent) => e.dataTransfer?.types.includes('Files');
+addEventListener('dragenter', e => { if (carries(e)) { depth++; $('over').hidden = false; } });
+addEventListener('dragleave', e => { if (carries(e) && --depth <= 0) { depth = 0; $('over').hidden = true; } });
+addEventListener('dragover', e => { if (carries(e)) e.preventDefault(); });
+addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); add(await fromDrop(e.dataTransfer!)); });
+
+addEventListener('keydown', e => {
+  if (document.body.dataset.view !== 'play' || ($('fix') as HTMLDialogElement).open) return;
+  const typing = (e.target as HTMLElement).matches?.('input, select');
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !typing && undos.length) { e.preventDefault(); undos.pop()!(); save(); rebuild(); }
+  if (e.key === ' ' && !typing && !(e.target as HTMLElement).matches?.('button')) { e.preventDefault(); player.toggle(); tools(); }
+  if (e.key === 'Escape' && player.selected) { player.selected = null; player.draw(); tools(); editor.render(); }
+});
+
+// In full screen the controls slip away while it plays.
+let idle = 0;
+const wake = () => {
+  if (document.body.classList.contains('quiet')) { document.body.classList.remove('quiet'); measure(); }
+  clearTimeout(idle);
+  idle = window.setTimeout(() => { if (document.fullscreenElement && player.playing) { document.body.classList.add('quiet'); measure(); } }, 3000);
+};
+for (const e of ['pointermove', 'pointerdown', 'keydown', 'fullscreenchange']) addEventListener(e, wake);
+
+view('home');
+document.fonts?.ready.then(() => player.draw());

@@ -8,7 +8,7 @@ const rows = cities
   .sort((a, b) => b.population - a.population)
   .map(c => {
     const [lon, lat] = c.loc.coordinates;
-    return [c.name.replaceAll('|', ' '), c.country, lat.toFixed(2), lon.toFixed(2), Math.max(1, Math.round(c.population / 1000))].join('|');
+    return [c.name.replaceAll('|', ' '), c.country, lat.toFixed(2), lon.toFixed(2), Math.max(1, Math.round(c.population / 1000)), ...(c.country === 'US' ? [c.adminCode] : [])].join('|');
   });
-writeFileSync(new URL('../src/data/cities.txt', import.meta.url), rows.join('\n'));
+writeFileSync(new URL('../app/src/data/cities.txt', import.meta.url), rows.join('\n'));
 console.log(rows.length, 'towns');

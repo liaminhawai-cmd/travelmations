@@ -3,7 +3,7 @@ export interface Item { aspect: number; weight: number }
 type Tree = { leaf: number } | { row: boolean; a: Tree; b: Tree };
 
 /** Never cut more than about a quarter off a photo. */
-const MAX_CROP = 0.3;
+const MAX_CROP = 0.34;
 const cache = new Map<number, Tree[]>();
 /** Every way to cut a rectangle into n ordered pieces. */
 function trees(n: number, from = 0): Tree[] {
@@ -62,20 +62,23 @@ export function collage(items: Item[], W: number, H: number): Rect[] {
   let best: Rect[] = [], bestCost = Infinity;
   for (const [o, order] of orders.entries()) for (const t of trees(n)) {
     const a = aspectOf(t, order, items);
-    const w = Math.min(W, H * a), h = w / a;
-    const cover = -1.6 * Math.log((w * h) / (W * H)) + (o ? 0.12 : 0);
-    if (cover > bestCost) continue;
-    for (const flex of [0, 0.35, 0.7]) {
-      const rects: Rect[] = [];
-      place(t, order, items, { x: (W - w) / 2, y: (H - h) / 2, w, h }, flex, rects);
-      let off = 0, crop = 0;
-      for (let i = 0; i < n; i++) {
-        off += Math.log((rects[i].w * rects[i].h) / (w * h) / (items[i].weight / total)) ** 2;
-        crop = Math.max(crop, Math.abs(Math.log(rects[i].w / rects[i].h / items[i].aspect)));
+    // Exact shapes first, then the whole block stretched towards the shape of the box.
+    for (const box of [a, Math.max(a * Math.exp(-MAX_CROP), Math.min(a * Math.exp(MAX_CROP), W / H))]) {
+      const w = Math.min(W, H * box), h = w / box;
+      const cover = -1.6 * Math.log((w * h) / (W * H)) + (o ? 0.12 : 0);
+      if (cover > bestCost) continue;
+      for (const flex of [0, 0.35, 0.7]) {
+        const rects: Rect[] = [];
+        place(t, order, items, { x: (W - w) / 2, y: (H - h) / 2, w, h }, flex, rects);
+        let off = 0, crop = 0;
+        for (let i = 0; i < n; i++) {
+          off += Math.log((rects[i].w * rects[i].h) / (w * h) / (items[i].weight / total)) ** 2;
+          crop = Math.max(crop, Math.abs(Math.log(rects[i].w / rects[i].h / items[i].aspect)));
+        }
+        if (crop > MAX_CROP + 1e-9) continue;
+        const cost = cover + (off / n) * 3 + crop * 0.9;
+        if (cost < bestCost) { bestCost = cost; best = rects; }
       }
-      if (crop > MAX_CROP) continue;
-      const cost = cover + (off / n) * 4 + crop * 0.9;
-      if (cost < bestCost) { bestCost = cost; best = rects; }
     }
   }
   return best;

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Travelmations</title>
+<meta name="claude:search" content="Turns a folder of travel photos into an animated flight around a satellite globe. A plane hops between the places with the most photos and each stop opens a collage. Has a timeline scrubber and an editor for choosing photos and their sizes. A travel map animator, photo slideshow and trip replay.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Drop in a folder of travel photos and watch the trip fly past on a globe.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-28 -28 56 56'%3E%3Ccircle r='28' fill='%23d8321b'/%3E%3Cpath transform='rotate(45) scale(.85)' fill='%23fff' d='M0-24c2.6 0 3.6 4 3.6 9v8L24 6v5L3.6 5.500 2.900 15l6 4.500V23L0 20.500-9 23v-3.500l6-4.500L-3.600 5.500-24 11V6L-3.600-7v-8c0-5 1-9 3.600-9z'/%3E%3C/svg%3E">
+  <script type="module" crossorigin src="./assets/index-CbvFCB5R.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-1r_YZLfa.css">
+</head>
+<body data-view="home">
+<main id="stage">
+  <canvas id="view" aria-label="Globe with the trip playing on it"></canvas>
+  <div id="tools" hidden></div>
+
+  <section id="home">
+    <p class="mark">Travelmations</p>
+    <div id="drop">
+      <h1><span class="fine">DROP A WHOLE FOLDER OF PHOTOS HERE</span><span class="coarse">ADD YOUR TRAVEL PHOTOS HERE</span></h1>
+      <p>A plane flies between the places you took the most photos, and opens them as it lands.</p>
+      <div class="row">
+        <button id="pick-folder" class="main">Choose a folder</button>
+        <button id="pick-files" class="main">Choose photos</button>
+      </div>
+      <div class="row"><button id="resume" class="text" hidden></button><button id="sample" class="text">Watch a sample trip</button></div>
+    </div>
+    <p class="foot">Your photos stay on this device. Nothing is uploaded.</p>
+  </section>
+
+  <section id="work" role="status" hidden><p id="work-text"></p><progress id="work-bar" max="1" value="0"></progress></section>
+  <div id="over" hidden><p>DROP TO ADD THESE PHOTOS</p></div>
+
+  <section id="bar" aria-label="Playback">
+    <div class="keys">
+      <button id="play" class="main"></button>
+      <span id="now"></span>
+      <button id="missing" class="warn" hidden></button>
+      <button id="add">Add photos</button>
+      <button id="full">Full screen</button>
+      <button id="edit" aria-expanded="false" aria-controls="panel">Edit</button>
+    </div>
+    <div id="track" role="slider" tabindex="0" aria-label="Timeline" aria-valuemin="0"><div id="segs"></div><div id="head"></div></div>
+  </section>
+</main>
+<aside id="panel" aria-label="Edit the trip" hidden></aside>
+<dialog id="fix" aria-labelledby="fix-title"></dialog>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="files" multiple hidden accept="image/*,.heic,.heif,.json">
+<input type="file" id="folder" multiple hidden webkitdirectory>
+</body>
+</html>

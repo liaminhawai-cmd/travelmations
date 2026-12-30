@@ -78,10 +78,10 @@ export async function readPhotos(found: Found[], have: Set<string>, progress: (d
       id: `${f.file.name}-${f.file.size}`, name: f.file.name, t: null, wall: null, precision: 'exact', timeSource: null,
       lat: null, lon: null, placeSource: null, modified: f.file.lastModified, aspect: 1.5, score: 0, hash: '', file: f.file,
     };
-    const x = await exifr.parse(f.file, {
+    const x = await readExif(f.file, {
       tiff: true, exif: true, gps: true, reviveValues: false, mergeOutput: true,
       pick: ['DateTimeOriginal', 'CreateDate', 'DateTimeDigitized', 'OffsetTimeOriginal', 'OffsetTime', 'GPSLatitude', 'GPSLongitude', 'GPSLatitudeRef', 'GPSLongitudeRef', 'GPSDateStamp', 'GPSTimeStamp'],
-    }).catch(() => null) ?? {};
+    });
     const side = sidecars.get(dir(f.path) + f.file.name);
     let at = ok(x.latitude, x.longitude);
     if (at) p.placeSource = 'exif';
@@ -115,6 +115,21 @@ export async function readPhotos(found: Found[], have: Set<string>, progress: (d
     p.t = p.wall! - (best?.off ?? 0);
   }
   return { photos, repeats, movies, raw };
+}
+
+/** exifr misses the metadata in some HEIC layouts, so find the block by its signature and read that. */
+async function readExif(file: File, options: object): Promise<any> {
+  const x = await exifr.parse(file, options).catch(() => null);
+  if (x && (x.DateTimeOriginal || x.latitude !== undefined || x.CreateDate)) return x;
+  if (!/\.(hei[cf]|avif|webp|png)$/i.test(file.name)) return x ?? {};
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  for (let i = 0; i < bytes.length - 8; i++) {
+    const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2], d = bytes[i + 3];
+    if (!((a === 0x4d && b === 0x4d && c === 0 && d === 42) || (a === 0x49 && b === 0x49 && c === 42 && d === 0))) continue;
+    const y = await exifr.parse(bytes.slice(i, i + 131072).buffer, options).catch(() => null);
+    if (y && (y.DateTimeOriginal || y.latitude !== undefined)) return y;
+  }
+  return x ?? {};
 }
 
 /** GPS time is UTC, so clock minus GPS, to the nearest quarter hour, is the zone. */

@@ -9,8 +9,8 @@ export type Seg =
   | { kind: 'stop'; t0: number; dur: number; stop: number; spreads: Spread[] };
 export interface Timeline { segs: Seg[]; dur: number }
 
-export const WEIGHT: Record<Size, number> = { 1: 0.45, 2: 1, 3: 2.2, 4: 5 };
-const ROOM = 5.3, MOST = 6;
+export const WEIGHT: Record<Size, number> = { 1: 0.4, 2: 1, 3: 2.6, 4: 5 };
+const ROOM = 5.7, MOST = 6;
 export const STAGGER = 0.18, SETTLE = 0.9, LEAVE = 0.55, ARRIVE = 0.7;
 
 /** Splits a stop's photos into pages: small photos share, a full-size one gets its own. */

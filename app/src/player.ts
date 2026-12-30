@@ -53,9 +53,9 @@ export class Player {
   private borders: Shape[] = []; private land: Shape[] = [];
   private bordersLo: any; private landLo: any;
 
-  constructor(private canvas: HTMLCanvasElement, globe: HTMLCanvasElement) {
+  constructor(private canvas: HTMLCanvasElement) {
     this.x = canvas.getContext('2d')!;
-    this.earth = new Earth(globe, () => this.draw());
+    this.earth = new Earth(document.createElement('canvas'), () => this.draw());
     new ResizeObserver(() => this.draw()).observe(canvas);
     import('world-atlas/countries-110m.json').then(m => {
       const w = m.default as any;
@@ -131,7 +131,7 @@ export class Player {
     if (this.mode === 'landing') {
       const n = this.legs.length, u = (this.time / this.tl.dur) * n, i = Math.min(n - 1, Math.floor(u)), p = this.legs[i].pts[Math.round((u - i) * 72)];
       const L = this.L;
-      return { lat: 12 + p.lat * 0.3, lon: p.lon - 12, R: Math.min(Math.max(L.w * 0.42, L.h * 0.42), L.h * 0.62), cx: L.w / 2, cy: L.h * 0.54 };
+      return { lat: clamp(p.lat * 0.7 - 31, -60, 30), lon: p.lon - 6, R: Math.min(Math.max(L.w * 0.42, L.h * 0.42), L.h * 0.62), cx: L.w / 2, cy: L.h * 0.54 };
     }
     const c = cameraAt(this.stops, this.zooms, this.tl, this.time, this.L);
     return { ...c, lat: clamp(c.lat + this.look.lat, -85, 85), lon: c.lon + this.look.lon, R: Math.max(this.L.R * 0.6, c.R * this.look.z) };
@@ -157,8 +157,11 @@ export class Player {
       this.stock(seg);
     }
     const drawn = this.plain || !this.earth.ok;
-    this.earth.canvas.style.visibility = drawn ? 'hidden' : '';
-    if (!drawn && this.earth.render(cam, w, h, dpr, near)) this.dirty = true;
+    if (!drawn) {
+      if (this.earth.render(cam, w, h, dpr, near)) this.dirty = true;
+      // Copied rather than stacked underneath: browsers clip a WebGL layer that sits behind the opaque bar.
+      x.drawImage(this.earth.canvas, 0, 0, w, h);
+    }
     this.ground(cam, drawn);
 
     if (this.mode === 'landing') { this.landing(cam); return; }
@@ -316,6 +319,7 @@ export class Player {
     const max = wide ? this.L.stage.x - 34 : this.w - 60, rows: [string, number, number, string][] = [[s.name, wide ? 30 : 24, 750, INK]];
     if (s.country && s.country !== s.name) rows.push([s.country, 16, 550, INK]);
     rows.push([s.dates, 15, 450, '#44566f']);
+    if (this.fit(s.dates, 15, 450, max - 28) < 11) rows.pop();
     const sizes = rows.map(r => this.fit(r[0], r[1], r[2], max - 28));
     const w = Math.max(...rows.map((r, i) => { x.font = `${r[2]} ${sizes[i]}px ${FONT}`; return x.measureText(r[0]).width; })) + 28;
     const h = sizes.reduce((t, z) => t + z * 1.25, 0) + 18, left = clamp(p.x - w / 2, 10, Math.max(10, (wide ? this.L.stage.x : this.w) - w - 8)), top = p.y + 20 + (1 - a) * 10;
@@ -337,9 +341,13 @@ export class Player {
     x.save();
     x.globalAlpha = a; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.fillStyle = '#fff';
     x.shadowColor = 'rgba(3,12,28,.85)'; x.shadowBlur = 26 * this.dpr;
-    const y = end ? H - 46 : H * 0.52, big = this.fit(this.title, clamp(this.w * 0.075, 34, 84), 800, this.w - 48);
+    const y = end ? H - 66 : H * 0.52, big = this.fit(this.title, clamp(this.w * 0.075, 34, 84), 800, this.w - 48);
+    const pale = this.plain || !this.earth.ok;
+    x.lineJoin = 'round'; x.lineWidth = 9; x.strokeStyle = INK;
+    if (pale) x.strokeText(this.title, this.w / 2, y);
     x.fillText(this.title, this.w / 2, y);
     x.font = `500 ${clamp(this.w * 0.022, 16, 24)}px ${FONT}`;
+    if (pale) x.strokeText(sub, this.w / 2, y + Math.max(26, big * 0.5));
     x.fillText(sub, this.w / 2, y + Math.max(26, big * 0.5));
     x.restore();
   }

@@ -59,7 +59,15 @@ function judge(src: CanvasImageSource) {
 }
 
 /** Makes the screen-size copy and the thumbnail, then lets go of the original. */
-export async function process(p: Photo, rank: boolean) {
+export function process(p: Photo, rank: boolean): Promise<void> {
+  // Two imports can want the same photo at once. Both wait on the one job.
+  let job = jobs.get(p);
+  if (!job) jobs.set(p, (job = p.file ? resize(p, rank) : Promise.resolve()));
+  return job;
+}
+const jobs = new WeakMap<Photo, Promise<void>>();
+
+async function resize(p: Photo, rank: boolean) {
   const bmp = await decode(p.file!);
   p.aspect = bmp.width / bmp.height;
   const k = Math.min(1, VIEW / Math.max(bmp.width, bmp.height));

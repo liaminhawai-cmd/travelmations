@@ -109,7 +109,7 @@ function makeStop(v: Visit, edits: Edits): Stop {
   const auto = nameFor(v.lat, v.lon);
   // A name the user typed for the place wins over the nearest town.
   const typed = v.photos.find(p => p.placeName)?.placeName?.split(', ');
-  const auto2 = typed ? { name: typed[0], country: typed.slice(1).join(', ') } : auto;
+  const auto2 = typed ? { name: typed[0], country: typed.length > 1 ? typed.at(-1)! : '' } : auto;
   const defaults = new Set(pickDefaults(v.photos));
   const chosen = v.photos.filter(p => edits.pick[p.id] ?? defaults.has(p));
   const best = chosen.length >= 3 ? chosen.reduce((a, b) => (b.score > a.score ? b : a)) : null;
@@ -167,5 +167,5 @@ function autoTitle(stops: Stop[]): string {
   if (c.length === 1) return c[0];
   if (c.length === 2) return `${c[0]} and ${c[1]}`;
   if (c.length === 3) return `${c[0]}, ${c[1]} and ${c[2]}`;
-  return c.length ? `${stops.length} stops, ${c.length} countries` : 'Your trip';
+  return stops.length ? `${stops[0].name} to ${stops.at(-1)!.name}` : 'Your trip';
 }

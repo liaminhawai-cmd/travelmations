@@ -1,4 +1,4 @@
-"""Builds public/earth: NASA Blue Marble (public domain) as one flat world map plus 256 close-up tiles.
+"""Builds earth/: NASA Blue Marble (public domain) as one flat world map plus 256 close-up tiles.
 
   pip install pillow numpy && python scripts/build-earth.py <download cache folder>
 """
@@ -11,7 +11,7 @@ from PIL import Image
 Z, CHUNK = 6, 1024
 URL = "https://s3.amazonaws.com/com.modestmaps.bluemarble/{z}-r{y}-c{x}.jpg"
 cache = Path(sys.argv[1]); cache.mkdir(parents=True, exist_ok=True)
-out = Path(__file__).parent.parent / "public" / "earth"; out.mkdir(parents=True, exist_ok=True)
+out = Path(__file__).parent.parent / "earth"; out.mkdir(parents=True, exist_ok=True)
 
 missing = []
 

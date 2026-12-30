@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { collage } from '../src/collage';
-import { DAY, HOUR, dateRange, parseExifDate, parseFilename, parseOffset, roughDate } from '../src/dates';
-import { nameFor, search, setPlaces } from '../src/places';
-import { buildTimeline, findPhoto, paginate, segAt } from '../src/timeline';
-import { borrowPlaces, buildTrip, pickDefaults } from '../src/trip';
-import type { Edits, Photo } from '../src/types';
+import { collage } from '../app/src/collage';
+import { DAY, HOUR, dateRange, parseExifDate, parseFilename, parseOffset, roughDate } from '../app/src/dates';
+import { applyAnswer, groupMissing, likelyPlaces } from '../app/src/missing';
+import { nameFor, search, setPlaces } from '../app/src/places';
+import { buildTimeline, findPhoto, paginate, segAt } from '../app/src/timeline';
+import { borrowPlaces, buildTrip, pickDefaults } from '../app/src/trip';
+import type { Edits, Photo } from '../app/src/types';
 
-beforeAll(() => setPlaces(readFileSync(new URL('../src/data/cities.txt', import.meta.url), 'utf8')));
+beforeAll(() => setPlaces(readFileSync(new URL('../app/src/data/cities.txt', import.meta.url), 'utf8')));
 const T0 = Date.UTC(2024, 4, 3, 9);
 let n = 0;
 const photo = (t: number | null, at: [number, number] | null, more: Partial<Photo> = {}): Photo => ({
@@ -103,7 +104,7 @@ describe('collage', () => {
     const items = [1.5, 0.66, 1.5, 1.33, 0.75].map((aspect, i) => ({ aspect, weight: i ? 1 : 2.2 }));
     const r = collage(items, 900, 600);
     r.forEach((a, i) => {
-      expect(Math.abs(Math.log(a.w / a.h / items[i].aspect))).toBeLessThanOrEqual(0.3);
+      expect(Math.abs(Math.log(a.w / a.h / items[i].aspect))).toBeLessThanOrEqual(0.341);
       expect(a.x).toBeGreaterThanOrEqual(-1e-6);
       expect(a.y + a.h).toBeLessThanOrEqual(600 + 1e-6);
       r.slice(i + 1).forEach(b => expect(a.x + a.w <= b.x + 1e-6 || b.x + b.w <= a.x + 1e-6 || a.y + a.h <= b.y + 1e-6 || b.y + b.h <= a.y + 1e-6).toBe(true));
@@ -127,5 +128,19 @@ describe('timeline', () => {
     const id = trip.stops[1].shown[0].photo.id;
     const seg = segAt(tl, findPhoto(tl, id)!);
     expect(seg.kind === 'stop' && seg.stop).toBe(1);
+  });
+});
+
+describe('missing details', () => {
+  it('batches by likely shared answer and applies rough ones', () => {
+    const a = photo(T0, null), b = photo(T0 + HOUR, null), c = photo(T0 + 3 * DAY, null), d = photo(null, KYO), e = photo(null, null);
+    const known = photo(T0 + 4 * DAY, KYO, { placeName: 'Kyoto, Japan' });
+    const g = groupMissing([a, b, c, d, e, known]);
+    expect(g.map(g => [g.photos.length, g.place, g.time])).toEqual([[2, true, false], [1, true, false], [1, false, true], [1, true, true]]);
+    expect(likelyPlaces([c], [known, a], p => p.placeName ?? '')[0].label).toBe('Kyoto, Japan');
+    applyAnswer([e], { place: { lat: LIS[0], lon: LIS[1], label: 'Lisbon, Portugal' }, date: { year: 2021 } });
+    expect(e.precision).toBe('year');
+    const s = buildTrip([e], none()).stops[0];
+    expect([s.name, s.country, s.dates]).toEqual(['Lisbon', 'Portugal', '2021']);
   });
 });
