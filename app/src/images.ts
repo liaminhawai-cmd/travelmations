@@ -67,10 +67,22 @@ export function process(p: Photo, rank: boolean): Promise<void> {
 }
 const jobs = new WeakMap<Photo, Promise<void>>();
 
+/** Past this many photos, only the likely picks get a screen-size copy: 20,000 of those would be gigabytes. */
+export const LITE_ABOVE = 1500;
+/** Makes the full screen-size copy of a photo that only had a small one. Needs the original still to hand. */
+export async function upgrade(p: Photo): Promise<boolean> {
+  if (!p.lite || !p.file) return false;
+  p.lite = undefined;
+  const { score, hash } = p;
+  await resize(p, false).catch(() => { p.lite = true; });
+  Object.assign(p, { score, hash });
+  return !p.lite;
+}
+
 async function resize(p: Photo, rank: boolean) {
   const bmp = await decode(p.file!);
   p.aspect = bmp.width / bmp.height;
-  const k = Math.min(1, VIEW / Math.max(bmp.width, bmp.height));
+  const k = Math.min(1, (p.lite ? 480 : VIEW) / Math.max(bmp.width, bmp.height));
   const view = draw(bmp, bmp.width * k, bmp.height * k);
   bmp.close();
   const s = Math.min(1, THUMB / Math.min(view.c.width, view.c.height));
@@ -79,7 +91,7 @@ async function resize(p: Photo, rank: boolean) {
   if (rank) Object.assign(p, judge(thumb.c)); else p.score = -9;
   p.view = await jpeg(view.c, 0.84);
   p.thumb = await jpeg(thumb.c, 0.75);
-  delete p.file;
+  if (!p.lite) delete p.file;
 }
 
 export async function each<T>(items: T[], lanes: number, work: (item: T) => Promise<void>) {

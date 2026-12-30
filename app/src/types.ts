@@ -23,6 +23,8 @@ export interface Photo {
   hash: string;
   thumb?: Blob;
   view?: Blob;
+  /** Only a small copy was made, because there are thousands of these. Redone at full size if chosen. */
+  lite?: boolean;
   /** The original, kept only until it has been resized. */
   file?: File;
 }
@@ -36,6 +38,8 @@ export interface Edits {
   from?: number;
   to?: number;
   target?: number;
+  /** Playback rate: 1 is normal. */
+  speed?: number;
   pick: Record<string, boolean>;
   size: Record<string, Size>;
   /** Keyed by a photo id: applies to whichever stop holds that photo. */

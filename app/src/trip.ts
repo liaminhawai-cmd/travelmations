@@ -10,6 +10,8 @@ export const isPlaced = (p: Photo): p is Placed => p.t !== null && p.wall !== nu
 const BURST = 40_000;
 /** Longest gap over which one photo may borrow another's location without asking. */
 const BORROW = 2 * HOUR;
+/** Or, if the photos before and after were both taken in one place, how far apart those two can be. */
+const BRACKET = 48 * HOUR;
 export const MAX_AUTO_STOPS = 16;
 
 /** Photos with a time but no place take the place of a photo shot shortly before or after. */
@@ -18,17 +20,18 @@ export function borrowPlaces(photos: Photo[]) {
   if (!known.length) return;
   for (const p of photos) {
     if (p.lat !== null || p.t === null || p.precision !== 'exact') continue;
-    const near = nearestInTime(known, p.t);
-    if (near && Math.abs(near.t! - p.t) <= BORROW) {
+    const { before, after } = around(known, p.t);
+    const near = !before ? after : !after ? before : p.t - before.t! <= after.t! - p.t ? before : after;
+    const between = before && after && after.t! - before.t! <= BRACKET && km(before as Placed, after as Placed) < 30;
+    if (near && (between || Math.abs(near.t! - p.t) <= BORROW)) {
       p.lat = near.lat; p.lon = near.lon; p.placeName = near.placeName; p.placeSource = 'nearby';
     }
   }
 }
-export function nearestInTime(sorted: Photo[], t: number): Photo | undefined {
+function around(sorted: Photo[], t: number): { before?: Photo; after?: Photo } {
   let lo = 0, hi = sorted.length;
   while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m].t! < t) lo = m + 1; else hi = m; }
-  const a = sorted[lo - 1], b = sorted[lo];
-  return !a ? b : !b ? a : t - a.t! <= b.t! - t ? a : b;
+  return { before: sorted[lo - 1], after: sorted[lo] };
 }
 
 /** How far apart two photos can be and still count as one place. Grows with the size of the trip. */
@@ -92,11 +95,14 @@ const hamming = (a: string, b: string) => {
 export const showCount = (n: number) => (n <= 5 ? n : clamp(Math.round(1.6 * Math.sqrt(n)), 5, 14));
 
 /** Even spread through the stay, best frame of each slice, near-duplicates skipped. */
-export function pickDefaults(photos: Photo[]): Photo[] {
+export function pickDefaults(photos: Photo[], lap = 0): Photo[] {
   const k = showCount(photos.length);
   const out: Photo[] = [];
   for (let i = 0; i < k; i++) {
     const slice = photos.slice(Math.floor((i * photos.length) / k), Math.floor(((i + 1) * photos.length) / k)).sort((a, b) => b.score - a.score);
+    // Each lap of the screensaver leads with the next-best frame. Unranked ones (below -5) only have a small copy.
+    const good = slice.filter(p => p.score > -5).length;
+    if (lap && good > 1) slice.unshift(...slice.splice(lap % good, good - (lap % good)));
     const fresh = slice.find(p => !p.hash || !out.some(o => o.hash && hamming(o.hash, p.hash) < 7));
     if (fresh) out.push(fresh);
     else if (!out.length) out.push(slice[0]);
@@ -104,13 +110,13 @@ export function pickDefaults(photos: Photo[]): Photo[] {
   return out;
 }
 
-function makeStop(v: Visit, edits: Edits): Stop {
+function makeStop(v: Visit, edits: Edits, lap: number): Stop {
   const override = v.photos.map(p => edits.stops[p.id]).find(o => o?.name !== undefined);
   const auto = nameFor(v.lat, v.lon);
   // A name the user typed for the place wins over the nearest town.
   const typed = v.photos.find(p => p.placeName)?.placeName?.split(', ');
   const auto2 = typed ? { name: typed[0], country: typed.length > 1 ? typed.at(-1)! : '' } : auto;
-  const defaults = new Set(pickDefaults(v.photos));
+  const defaults = new Set(pickDefaults(v.photos, v.photos.some(p => edits.pick[p.id] !== undefined || edits.size[p.id]) ? 0 : lap));
   const chosen = v.photos.filter(p => edits.pick[p.id] ?? defaults.has(p));
   const best = chosen.length >= 3 ? chosen.reduce((a, b) => (b.score > a.score ? b : a)) : null;
   const first = v.photos[0], last = v.photos.at(-1)!;
@@ -129,7 +135,7 @@ export interface Trip { stops: Stop[]; quiet: Stop[]; total: number; autoTarget:
 
 const included = (v: Visit, edits: Edits) => v.photos.map(p => edits.stops[p.id]?.include).find(x => x !== undefined);
 
-export function buildTrip(photos: Photo[], edits: Edits): Trip {
+export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   const placed = photos.filter(isPlaced);
   const walls = placed.map(p => p.wall).sort((a, b) => a - b);
   const from = walls[0] ?? 0, to = walls.at(-1) ?? 0;
@@ -151,11 +157,11 @@ export function buildTrip(photos: Photo[], edits: Edits): Trip {
   const used = new Set(kept.flatMap(v => v.photos));
   const quiet = raw.filter(v => !v.photos.every(p => used.has(p)));
 
-  const stops = kept.map(v => makeStop(v, edits)).filter(s => s.shown.length);
+  const stops = kept.map(v => makeStop(v, edits, lap)).filter(s => s.shown.length);
   // A stop with every photo switched off still has to be reachable in the editor.
-  const empty = kept.map(v => makeStop(v, edits)).filter(s => !s.shown.length);
+  const empty = kept.map(v => makeStop(v, edits, lap)).filter(s => !s.shown.length);
   return {
-    stops, quiet: [...quiet.map(v => makeStop(v, edits)), ...empty], total: inRange.length,
+    stops, quiet: [...quiet.map(v => makeStop(v, edits, lap)), ...empty], total: inRange.length,
     autoTarget, maxTarget: pool.length, from, to,
     title: edits.title || autoTitle(stops),
   };

@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { collage } from '../app/src/collage';
 import { DAY, HOUR, dateRange, parseExifDate, parseFilename, parseOffset, roughDate } from '../app/src/dates';
 import { applyAnswer, groupMissing, likelyPlaces } from '../app/src/missing';
+import { frameSize, plan } from '../app/src/presets';
 import { nameFor, search, setPlaces } from '../app/src/places';
 import { buildTimeline, findPhoto, paginate, segAt } from '../app/src/timeline';
 import { borrowPlaces, buildTrip, pickDefaults } from '../app/src/trip';
@@ -72,6 +73,9 @@ describe('trip', () => {
     expect(near.lat).toBe(LIS[0]);
     expect(near.placeSource).toBe('nearby');
     expect(late.lat).toBeNull();
+    const mid = photo(T0 + 9 * HOUR, null), moved = photo(T0 + 40 * HOUR, null);
+    borrowPlaces([photo(T0, LIS), mid, photo(T0 + 20 * HOUR, LIS), moved, photo(T0 + 60 * HOUR, KYO)]);
+    expect([mid.lat, moved.lat]).toEqual([LIS[0], null]);
   });
   it('joins a rough date to a dated stay at the same place', () => {
     const r = roughDate(2024);
@@ -142,5 +146,22 @@ describe('missing details', () => {
     expect(e.precision).toBe('year');
     const s = buildTrip([e], none()).stops[0];
     expect([s.name, s.country, s.dates]).toEqual(['Lisbon', 'Portugal', '2021']);
+  });
+});
+
+describe('export and screensaver', () => {
+  it('sizes a video by its length, under a ceiling', () => {
+    expect(plan(60, 'small').mb).toBeCloseTo(12);
+    expect(plan(3600, 'standard').mb).toBeCloseTo(90, 0);
+    expect(frameSize('uhd', 'wide')).toEqual({ width: 3840, height: 2160 });
+    expect(frameSize('small', 'tall')).toEqual({ width: 720, height: 1280 });
+  });
+  it('shows different photos next lap, but leaves an edited stop alone', () => {
+    const photos = stay(40, T0, LIS).map((p, i) => ({ ...p, score: (i * 7) % 10 }));
+    const ids = (e: Edits, lap: number) => buildTrip(photos, e, lap).stops[0].shown.map(s => s.photo.id);
+    expect(ids(none(), 1)).not.toEqual(ids(none(), 0));
+    expect(new Set(ids(none(), 1)).size).toBe(ids(none(), 0).length);
+    const e = none(); e.pick[ids(none(), 0)[0]] = false;
+    expect(ids(e, 1)).toEqual(ids(e, 0));
   });
 });

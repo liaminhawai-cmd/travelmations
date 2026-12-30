@@ -47,6 +47,8 @@ body.quiet { cursor: none; }
 .keys { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .keys #play { min-width: 88px; }
 #now { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#pace { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+#pace select { width: auto; }
 .warn { background: #fff1c2; border-color: #e9c95a; }
 .warn:hover { background: #ffe795; }
 #track { position: relative; height: 66px; touch-action: none; cursor: pointer; border-radius: 4px; }
@@ -93,6 +95,11 @@ input[type=range] { width: 100%; height: 32px; accent-color: var(--red); }
 dialog { border: 0; border-radius: 12px; padding: 0; width: min(640px, calc(100% - 24px)); max-height: calc(100% - 24px); color: var(--ink); box-shadow: 0 20px 70px rgba(3,12,28,.6); }
 dialog::backdrop { background: rgba(6,18,38,.55); }
 dialog form { padding: 22px clamp(16px, 4vw, 28px) 20px; display: grid; gap: 16px; }
+.pick { display: grid; gap: 8px; }
+.pick label { display: grid; grid-template-columns: 20px minmax(0,1fr) auto; gap: 12px; align-items: center; min-height: 48px; padding: 8px 12px; border: 1px solid #9fb0c3; border-radius: 6px; cursor: pointer; }
+.pick label:has(:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--pale); }
+.pick input { width: 20px; height: 20px; margin: 0; accent-color: var(--red); }
+.pick span { font-weight: 450; color: var(--soft); }
 dialog h2 { margin: 0; font-size: 26px; line-height: 1.1; }
 dialog fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; }
 dialog legend { font-weight: 750; font-size: 18px; padding: 0; margin-bottom: 8px; }
@@ -121,8 +128,7 @@ dialog legend { font-weight: 750; font-size: 18px; padding: 0; margin-bottom: 8p
   .keys { flex-wrap: wrap; }
   #now { order: -1; flex: 1 0 100%; }
   .keys button { flex: 1 1 auto; font-size: 15px; }
-  #full { display: none; }
-  body.editing #now, body.editing #add { display: none; }
+  body.editing #now, body.editing #add, body.editing #pace, body.editing #full, body.editing #export { display: none; }
   .two { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

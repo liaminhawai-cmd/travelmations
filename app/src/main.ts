@@ -4,7 +4,8 @@ import { $, h, plural } from './dom';
 import { askDetails } from './details';
 import { Editor, SIZES } from './editor';
 import { fromDrop, fromInput, readPhotos, type Found } from './importer';
-import { LANES, each, forgetUrls, process, thumbUrl } from './images';
+import { LANES, LITE_ABOVE, each, forgetUrls, process, thumbUrl, upgrade } from './images';
+import { askExport } from './exporter';
 import { groupMissing, type Group } from './missing';
 import { loadPlaces, nameFor } from './places';
 import { Player } from './player';
@@ -16,7 +17,7 @@ import type { Edits, Photo, Size, Stop } from './types';
 
 const fresh = (): Edits => ({ pick: {}, size: {}, stops: {} });
 let photos: Photo[] = [], edits = fresh(), trip: Trip = buildTrip([], edits);
-let isSample = false, busy = false, skipped = new Set<string>();
+let isSample = false, busy = false, lap = 0, skipped = new Set<string>();
 const undos: (() => void)[] = [];
 const player = new Player($('view') as HTMLCanvasElement);
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -61,7 +62,9 @@ function rebuild() {
   const seg = player.mode === 'trip' && player.tl.dur ? segAt(player.tl, player.time) : null;
   const anchor = player.selected ?? (seg?.kind === 'stop' ? seg.spreads.find(s => player.time < s.t0 + s.dur)?.items[0]?.photo.id : undefined);
   const wasPlaying = player.playing;
-  trip = buildTrip(photos, edits);
+  trip = buildTrip(photos, edits, lap);
+  player.speed = edits.speed ?? 1; ($('speed') as HTMLSelectElement).value = String(player.speed);
+  sharpen();
   const tl = buildTimeline(trip.stops);
   player.mode = 'trip';
   player.set(trip.stops, tl, trip.title);
@@ -72,6 +75,12 @@ function rebuild() {
   const n = missingCount();
   $('missing').hidden = !n;
   $('missing').textContent = `${plural(n, 'photo')} to place`;
+}
+
+/** Photos chosen from the thousands that only got a small copy are redone properly, if the original is still open. */
+function sharpen() {
+  const soft = trip.stops.flatMap(s => s.shown).map(s => s.photo).filter(p => p.lite && p.file);
+  if (soft.length) each(soft, 2, async p => { if (await upgrade(p)) { player.refresh(p.id); if (!isSample) await store.savePhotos([p]); } });
 }
 
 function remember(undo: () => void) { undos.push(undo); if (undos.length > 100) undos.shift(); }
@@ -87,7 +96,7 @@ function save() { if (isSample) return; clearTimeout(saveTimer); saveTimer = win
 
 function reset() {
   player.pause(); player.forget(); forgetUrls();
-  photos = []; edits = fresh(); undos.length = 0; skipped = new Set(); isSample = false; editor.open = null;
+  photos = []; edits = fresh(); undos.length = 0; skipped = new Set(); isSample = false; editor.open = null; lap = 0;
 }
 
 // ---------- import ----------
@@ -105,6 +114,9 @@ async function add(found: Found[]) {
       readPhotos(found, new Set(photos.map(p => p.id)), (n, all) => progress(`Reading dates and places: ${n} of ${all}`, (n / all) * 0.3)),
       loadPlaces(),
     ]);
+    // Dropping the same folder again gives small copies their originals back.
+    const again = new Map(photos.filter(p => p.lite && !p.file).map(p => [p.id, p]));
+    if (again.size) for (const { file } of found) { const p = again.get(`${file.name}-${file.size}`); if (p) p.file = file; }
     if (!got.photos.length) {
       toast(got.repeats ? 'Those photos are already in the trip.' : got.movies || got.raw ? 'Only photos can be used for now, not videos or raw camera files.' : 'No photos in there.');
       view(photos.length ? 'play' : 'home');
@@ -117,11 +129,11 @@ async function add(found: Found[]) {
     // Resize the likely picks first, so the trip can start before a thousand photos are done.
     const first = new Set<Photo>();
     for (const s of buildTrip(photos, edits).stops) {
-      const waiting = s.photos.filter(p => p.file), n = Math.min(waiting.length, showCount(s.photos.length) * 3);
+      const waiting = s.photos.filter(p => p.file && !p.view), n = Math.min(waiting.length, showCount(s.photos.length) * 3);
       for (let i = 0; i < n; i++) first.add(waiting[Math.floor((i * waiting.length) / n)]);
     }
     const ranked = new Set(first);
-    for (const g of groupMissing(photos)) g.photos.slice(0, 60).forEach(p => p.file && first.add(p));
+    for (const g of groupMissing(photos)) g.photos.slice(0, 60).forEach(p => p.file && !p.view && first.add(p));
     const broken: Photo[] = [];
     const run = async (p: Photo) => {
       try { await process(p, ranked.has(p) || p.lat === null || p.t === null); if (!isSample) await store.savePhotos([p]); } catch { broken.push(p); }
@@ -141,7 +153,8 @@ async function add(found: Found[]) {
     if (openMissing().length) fixMissing(() => begin()); else begin();
 
     // The rest carry on behind the animation.
-    const rest = photos.filter(p => p.file);
+    const rest = photos.filter(p => p.file && !p.view);
+    if (photos.length > LITE_ABOVE) rest.forEach(p => { p.lite = true; });
     const batch = photos;
     each(rest, 2, run).then(() => {
       if (!batch.some(p => photos.includes(p))) return;
@@ -198,25 +211,33 @@ function named(): Photo[] {
 
 const here = (p: Photo) => { if (p.lat === null || p.lon === null) return ''; if (p.placeName) return p.placeName; const n = nameFor(p.lat, p.lon); return [n.name, n.country !== n.name && n.country].filter(Boolean).join(', '); };
 
+/** More than this in one sitting is a chore, so ask about the biggest and leave the rest on the button. */
+const SITTING = 8;
+
 function fixMissing(done: () => void) {
   const dialog = $('fix') as HTMLDialogElement;
   player.pause();
   const shut = () => { dialog.close(); rebuild(); done(); };
+  if (!openMissing().length) skipped.clear();
+  let asked = 0;
+  const many = openMissing().length > SITTING;
   const next = () => {
-    const groups = openMissing(), g = groups[0];
-    if (!g) return shut();
+    const groups = openMissing();
+    if (many) groups.sort((a, b) => b.photos.length - a.photos.length);
+    const g = groups[0], left = many ? SITTING - asked : groups.length;
+    if (!g || left <= 0) return shut();
+    asked++;
     const n = g.photos.length, what = g.place && g.time ? 'where and when' : g.place ? 'where' : 'when';
     const stripped = photos.length > 8 && photos.filter(p => p.lat === null).length > photos.length * 0.6;
     askDetails(dialog, {
       here: here(g.photos[0]), group: { ...g, photos: g.photos.slice(0, 60) }, all: named(), title: n === 1 ? `${cap(what)} was this one taken?` : `${cap(what)} were these ${n} taken?`,
-      intro: [groups.length > 1 ? `${plural(groups.length, 'batch').replace('batchs', 'batches')} to go.` : '', stripped ? 'Most of these arrived without a location. Phone photo pickers often strip it: on iPhone tap Options in the picker and turn Location on, on Android pick through Browse or Files.' : ''].filter(Boolean).join(' ') || undefined,
+      intro: [many ? `Biggest batches first, ${left} to go in this round. The rest will wait under the yellow button.` : left > 1 ? `${left} batches to go.` : '', stripped ? 'Most of these arrived without a location. Phone photo pickers often strip it: on iPhone tap Options in the picker and turn Location on, on Android pick through Browse or Files.' : ''].filter(Boolean).join(' ') || undefined,
       skip: groups.length > 1 ? 'Skip these' : 'Skip',
       onSave: undo => { afterDetails(undo, g.photos); next(); },
       onSkip: () => { g.photos.forEach(p => skipped.add(p.id)); next(); },
       onClose: shut,
     });
   };
-  if (!openMissing().length) skipped.clear();
   next();
 }
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -376,7 +397,9 @@ $('resume').onclick = () => resume();
 $('play').onclick = () => { player.toggle(); tools(); };
 $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
-$('full').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => toast('Full screen is not available here.')); };
+$('full').onclick = () => saver(!saving);
+$('export').onclick = () => { player.pause(); askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain }); };
+$('speed').onchange = () => { const v = +($('speed') as HTMLSelectElement).value; edits.speed = v === 1 ? undefined : v; player.speed = v; save(); };
 
 let depth = 0;
 const carries = (e: DragEvent) => e.dataTransfer?.types.includes('Files');
@@ -386,21 +409,49 @@ addEventListener('dragover', e => { if (carries(e)) e.preventDefault(); });
 addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); add(await fromDrop(e.dataTransfer!)); });
 
 addEventListener('keydown', e => {
-  if (document.body.dataset.view !== 'play' || ($('fix') as HTMLDialogElement).open) return;
+  if (document.body.dataset.view !== 'play' || document.querySelector('dialog[open]')) return;
   const typing = (e.target as HTMLElement).matches?.('input, select');
   if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !typing && undos.length) { e.preventDefault(); undos.pop()!(); save(); rebuild(); }
   if (e.key === ' ' && !typing && !(e.target as HTMLElement).matches?.('button')) { e.preventDefault(); player.toggle(); tools(); }
+  if (e.key === 'Escape' && saving) return saver(false);
   if (e.key === 'Escape' && player.selected) { player.selected = null; player.draw(); tools(); editor.render(); }
 });
 
-// In full screen the controls slip away while it plays.
+// ---------- screensaver ----------
+let saving = false, lock: { release(): Promise<void> } | null = null;
+const stayAwake = async () => { lock = await (navigator as any).wakeLock?.request('screen').catch(() => null) ?? null; };
+/** Loops with nothing else on screen, showing different photos each time round. */
+function saver(on: boolean) {
+  if (on === saving) return;
+  saving = on; player.loop = on;
+  if (on) {
+    editing(false);
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    stayAwake();
+    document.body.classList.add('quiet'); measure();
+    player.play();
+  } else {
+    lock?.release(); lock = null;
+    if (document.fullscreenElement) document.exitFullscreen();
+    document.body.classList.remove('quiet'); measure();
+    if (lap) { lap = 0; player.pause(); rebuild(); }
+  }
+  $('full').textContent = on ? 'Exit screensaver' : 'Screensaver';
+}
+player.onLap = () => { lap++; rebuild(); };
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && saving) saver(false); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && saving) stayAwake(); });
+
+// While it runs the controls slip away. Moving the mouse brings them back.
 let idle = 0;
 const wake = () => {
   if (document.body.classList.contains('quiet')) { document.body.classList.remove('quiet'); measure(); }
   clearTimeout(idle);
-  idle = window.setTimeout(() => { if (document.fullscreenElement && player.playing) { document.body.classList.add('quiet'); measure(); } }, 3000);
+  idle = window.setTimeout(() => { if (saving && player.playing) { document.body.classList.add('quiet'); measure(); } }, 3000);
 };
-for (const e of ['pointermove', 'pointerdown', 'keydown', 'fullscreenchange']) addEventListener(e, wake);
+for (const e of ['pointermove', 'pointerdown', 'keydown']) addEventListener(e, wake);
 
 view('home');
+// Opened at #screensaver it starts the saved trip by itself, for wallpaper and kiosk apps.
+if (location.hash === '#screensaver') store.countSaved().then(async n => { if (n) { await resume(); if (trip.stops.length) saver(true); } });
 document.fonts?.ready.then(() => player.draw());

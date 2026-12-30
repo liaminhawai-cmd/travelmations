@@ -11,7 +11,10 @@ export default defineConfig(({ command, mode }) => ({
   base: './',
   publicDir: false as const,
   worker: { format: 'es' as const },
-  build: { outDir: '..', emptyOutDir: false, chunkSizeWarningLimit: 3000 },
+  // The viewer is one plain script, pasted whole into exported pages.
+  build: mode === 'viewer'
+    ? { outDir: '../assets', emptyOutDir: false, chunkSizeWarningLimit: 3000, lib: { entry: `${root}app/src/viewer.ts`, name: 'viewer', formats: ['iife' as const], fileName: () => 'viewer.js' } }
+    : { outDir: '..', emptyOutDir: false, chunkSizeWarningLimit: 3000 },
   test: { root },
   plugins: [{
     name: 'earth-tiles',

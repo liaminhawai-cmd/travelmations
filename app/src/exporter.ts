@@ -1,0 +1,53 @@
+import { h, plural } from './dom';
+import { makePage, makeVideo, pageMb, shownCount, type Made } from './export';
+import { QUALITY, frameSize, plan, type Quality, type Shape } from './presets';
+import { buildTimeline } from './timeline';
+import type { Trip } from './trip';
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+const mb = (n: number) => (n < 1 ? 'under 1 MB' : `about ${Math.round(n)} MB`);
+
+export function askExport(dialog: HTMLDialogElement, o: { trip: Trip; speed: number; plain: boolean }) {
+  const { trip } = o, seconds = buildTimeline(trip.stops).dur / o.speed;
+  const stop = new AbortController();
+  dialog.oncancel = () => stop.abort();
+  const close = () => { stop.abort(); dialog.close(); };
+  const option = (value: string, label: string, size: string, checked = false) => h('label', {}, h('input', { type: 'radio', name: 'kind', id: 'out-' + value, value, checked }), label, h('span', {}, size));
+  const shape = h('select', { id: 'out-shape' }, h('option', { value: 'wide' }, 'Wide, for TVs and computers'), h('option', { value: 'tall' }, 'Tall, for phones'), h('option', { value: 'square' }, 'Square'));
+  const form = h('form', { method: 'dialog', onsubmit: (e: Event) => { e.preventDefault(); run((form.elements.namedItem('kind') as RadioNodeList).value); } },
+    h('h2', { id: 'out-title' }, 'Export'),
+    h('p', { className: 'note' }, `Runs ${clock(seconds)} at ${o.speed}× with ${plural(shownCount(trip), 'photo')}. Only photos in the animation go in, so the size stays the same however many you loaded.`),
+    h('fieldset', {}, h('legend', {}, 'Video'), h('div', { className: 'pick' }, (Object.keys(QUALITY) as Quality[]).map(q => option(q, QUALITY[q].label, mb(plan(seconds, q).mb), q === 'standard'))),
+      h('label', { htmlFor: 'out-shape' }, 'Shape', shape),
+      h('p', { className: 'note' }, 'Plays on TVs, phones and in slideshows. Photos are kept at 1440 pixels, so 4K mostly sharpens the globe and text.')),
+    h('fieldset', {}, h('legend', {}, 'Web page'), h('div', { className: 'pick' }, option('page', 'One file that loops for ever', 'up to ' + Math.ceil(pageMb(trip)) + ' MB')),
+      h('p', { className: 'note' }, 'Opens in any computer browser, with no internet needed. Sharp at every screen size. Anyone you send it to can see the place names and dates.')),
+    h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: close }, 'Cancel'), h('button', { type: 'submit', className: 'main', id: 'out-go' }, 'Make the file')));
+
+  async function run(kind: string) {
+    const bar = h('progress', { max: 1, value: 0 }), note = h('p', { className: 'note' }, 'Starting'), began = performance.now();
+    dialog.replaceChildren(h('form', { onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'out-title' }, 'Making your file'), bar, note, h('p', { className: 'note' }, 'Keep this tab in front. It slows right down in the background.'), h('div', { className: 'end' }, h('button', { type: 'button', onclick: close }, 'Cancel'))));
+    const progress = (k: number) => {
+      bar.value = k;
+      const gone = (performance.now() - began) / 1000, left = (gone / k) * (1 - k);
+      note.textContent = gone < 4 || !isFinite(left) ? `${Math.round(k * 100)}%` : `${Math.round(k * 100)}%, about ${left < 60 ? plural(Math.max(1, Math.round(left)), 'second') : plural(Math.round(left / 60), 'minute')} left`;
+    };
+    let body: (Node | null)[];
+    try {
+      const made: Made = kind === 'page' ? await makePage(trip, o, progress, stop.signal) : await makeVideo(trip, { quality: kind as Quality, shape: shape.value as Shape, speed: o.speed, plain: o.plain }, progress, stop.signal);
+      const url = URL.createObjectURL(made.blob), link = h('a', { href: url, download: made.name, id: 'out-link' }, 'Save it again');
+      dialog.addEventListener('close', () => setTimeout(() => URL.revokeObjectURL(url), 60_000), { once: true });
+      const { width, height } = frameSize((kind === 'page' ? 'small' : kind) as Quality, shape.value as Shape);
+      body = [h('h2', { id: 'out-title' }, 'Done'), h('p', {}, `${made.name}, ${(made.blob.size / 1e6).toFixed(1)} MB${kind === 'page' ? '' : `, ${width} by ${height}`}. It is in your downloads.`),
+        made.name.endsWith('.webm') ? h('p', { className: 'note' }, 'This browser can only make WebM video, which some TVs and iPhones will not play. Chrome, Edge or Safari on a computer will make an MP4.') : null, h('p', {}, link)];
+      link.click();
+    } catch (e) {
+      if (stop.signal.aborted) return;
+      console.error(e);
+      body = [h('h2', { id: 'out-title' }, 'That did not work'), h('p', {}, e instanceof Error ? e.message : 'Something went wrong making the file.')];
+    }
+    dialog.replaceChildren(h('form', { onsubmit: (e: Event) => e.preventDefault() }, body, h('div', { className: 'end' }, h('button', { type: 'button', className: 'main', id: 'out-done', onclick: close }, 'Close'))));
+  }
+  dialog.replaceChildren(form);
+  dialog.showModal();
+}

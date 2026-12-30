@@ -36,6 +36,10 @@ export class Player {
   selected: string | null = null;
   look = { lat: 0, lon: 0, z: 1 };
   plain = false;
+  speed = 1;
+  /** Screensaver: start again at the end, after onLap has had a chance to change the photos. */
+  loop = false;
+  onLap = () => {};
   onTick = () => {};
 
   private legs: Leg[] = [];
@@ -53,25 +57,29 @@ export class Player {
   private borders: Shape[] = []; private land: Shape[] = [];
   private bordersLo: any; private landLo: any;
 
-  constructor(private canvas: HTMLCanvasElement) {
+  private pending = new Set<Promise<unknown>>();
+  private wait<T>(p: Promise<T>) { this.pending.add(p); p.finally(() => this.pending.delete(p)); return p; }
+
+  /** With a fixed size it draws only when asked, frame by frame, for export. */
+  constructor(private canvas: HTMLCanvasElement, private fixed?: { w: number; h: number; dpr: number }) {
     this.x = canvas.getContext('2d')!;
-    this.earth = new Earth(document.createElement('canvas'), () => this.draw());
-    new ResizeObserver(() => this.draw()).observe(canvas);
-    import('world-atlas/countries-110m.json').then(m => {
+    this.earth = new Earth(document.createElement('canvas'), () => this.draw(), !fixed);
+    if (!fixed) new ResizeObserver(() => this.draw()).observe(canvas);
+    this.wait(import('world-atlas/countries-110m.json').then(m => {
       const w = m.default as any;
       this.bordersLo = mesh(w, w.objects.countries, (a, b) => a !== b);
       this.landLo = feature(w, w.objects.land);
       this.draw();
-    });
-    import('world-atlas/countries-50m.json').then(m => {
+    }));
+    this.wait(import('world-atlas/countries-50m.json').then(m => {
       const w = m.default as any;
       this.borders = (mesh(w, w.objects.countries, (a, b) => a !== b) as any).coordinates.map((l: number[][]) => ({ coords: l, ...bound(l) }));
       const g = feature(w, w.objects.land) as any;
       const polys = (g.features ?? [g]).flatMap((f: any) => (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates));
       this.land = polys.map((p: number[][][]) => ({ coords: p, ...bound(p[0]) }));
       this.draw();
-    });
-    requestAnimationFrame(this.frame);
+    }));
+    if (!fixed) requestAnimationFrame(this.frame);
   }
 
   set(stops: Stop[], tl: Timeline, title: string) {
@@ -83,11 +91,21 @@ export class Player {
     this.draw();
   }
   draw() { this.dirty = true; }
+  /** Drops the loaded copy of a picture that has been remade. */
+  refresh(id: string) { this.big.get(id)?.close(); this.big.delete(id); this.boxes.clear(); this.draw(); }
   seek(t: number) { this.time = clamp(t, 0, this.tl.dur); this.look = { lat: 0, lon: 0, z: 1 }; this.draw(); this.onTick(); }
   play() { if (!this.tl.dur) return; if (this.time >= this.tl.dur - 0.05) this.time = 0; this.look = { lat: 0, lon: 0, z: 1 }; this.playing = true; this.selected = null; this.draw(); this.onTick(); }
   pause() { this.playing = false; this.draw(); this.onTick(); }
   toggle() { if (this.playing) this.pause(); else this.play(); }
   forget() { for (const m of [this.big, this.small]) { m.forEach(b => b?.close()); m.clear(); } this.time = 0; this.selected = null; }
+
+  /** Paints the given moment with every picture and map tile it needs in place. */
+  async still(t: number) {
+    this.time = t;
+    this.paint();
+    while (this.pending.size || this.earth.pending.size) { await Promise.all([...this.pending, ...this.earth.pending]); this.paint(); }
+  }
+  dispose() { this.forget(); this.earth.dispose(); }
 
   hit(px: number, py: number) { return [...this.drawn].reverse().find(d => px >= d.r.x && px <= d.r.x + d.r.w && py >= d.r.y && py <= d.r.y + d.r.h) ?? null; }
   boxOf(id: string) { return this.drawn.find(d => d.photo.id === id)?.r ?? null; }
@@ -102,8 +120,8 @@ export class Player {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
     if (this.playing) {
-      this.time += dt;
-      if (this.time >= this.tl.dur) { if (this.mode === 'landing') this.time = 0; else { this.time = this.tl.dur; this.playing = false; } }
+      this.time += dt * (this.mode === 'landing' ? 1 : this.speed);
+      if (this.time >= this.tl.dur) { if (this.mode === 'landing') this.time = 0; else if (this.loop) { this.time = 0; this.onLap(); } else { this.time = this.tl.dur; this.playing = false; } }
       this.dirty = true;
       this.onTick();
     }
@@ -115,7 +133,7 @@ export class Player {
     if (map.has(p.id)) return map.get(p.id);
     if (!blob) return null;
     map.set(p.id, null);
-    createImageBitmap(blob).then(b => { if (map.has(p.id)) map.set(p.id, b); else b.close(); this.draw(); }).catch(() => {});
+    this.wait(createImageBitmap(blob).then(b => { if (map.has(p.id)) map.set(p.id, b); else b.close(); this.draw(); }).catch(() => {}));
     return null;
   }
   /** Full-size pictures for this stop and the next only: a trip of them would not fit in a phone's memory. */
@@ -138,7 +156,7 @@ export class Player {
   }
 
   private paint() {
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    const { w, h, dpr } = this.fixed ?? { w: this.canvas.clientWidth, h: this.canvas.clientHeight, dpr: Math.min(2, devicePixelRatio || 1) };
     if (!w || !h) return;
     if (w !== this.w || h !== this.h || dpr !== this.dpr) { this.w = w; this.h = h; this.dpr = dpr; this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr); }
     this.L = layout(w, h, this.bottom);

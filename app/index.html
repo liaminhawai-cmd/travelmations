@@ -36,7 +36,9 @@
       <span id="now"></span>
       <button id="missing" class="warn" hidden></button>
       <button id="add">Add photos</button>
-      <button id="full">Full screen</button>
+      <label id="pace">Speed <select id="speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+      <button id="full">Screensaver</button>
+      <button id="export">Export</button>
       <button id="edit" aria-expanded="false" aria-controls="panel">Edit</button>
     </div>
     <div id="track" role="slider" tabindex="0" aria-label="Timeline" aria-valuemin="0"><div id="segs"></div><div id="head"></div></div>
@@ -44,6 +46,7 @@
 </main>
 <aside id="panel" aria-label="Edit the trip" hidden></aside>
 <dialog id="fix" aria-labelledby="fix-title"></dialog>
+<dialog id="out" aria-labelledby="out-title"></dialog>
 <div id="toast" role="status" hidden></div>
 <input type="file" id="files" multiple hidden accept="image/*,.heic,.heif,.json">
 <input type="file" id="folder" multiple hidden webkitdirectory>

@@ -110,8 +110,9 @@ export async function readPhotos(found: Found[], have: Set<string>, progress: (d
   // Clock time but no zone: use the zone of the photo taken closest to it.
   offsets.sort((a, b) => a.wall - b.wall);
   for (const p of unsure) {
-    let best = offsets[0];
-    for (const o of offsets) if (Math.abs(o.wall - p.wall!) < Math.abs(best.wall - p.wall!)) best = o;
+    let lo = 0, hi = offsets.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (offsets[m].wall < p.wall!) lo = m + 1; else hi = m; }
+    const a = offsets[lo - 1], b = offsets[lo], best = !a ? b : !b ? a : p.wall! - a.wall <= b.wall - p.wall! ? a : b;
     p.t = p.wall! - (best?.off ?? 0);
   }
   return { photos, repeats, movies, raw };

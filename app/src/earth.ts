@@ -8,6 +8,13 @@ const RAD = Math.PI / 180;
 export const mercX = (lon: number) => lon / 360 + 0.5;
 export const mercY = (lat: number) => (1 - Math.asinh(Math.tan(Math.max(-85, Math.min(85, lat)) * RAD)) / Math.PI) / 2;
 
+const corner = (lat: number, lon: number) => [Math.round(mercX(lon) * TILES - SPAN / 2), Math.max(0, Math.min(TILES - SPAN, Math.round(mercY(lat) * TILES - SPAN / 2)))];
+/** Names of the close-up tiles a stop needs. */
+export function tilesFor(lat: number, lon: number): string[] {
+  const [x, y] = corner(lat, lon);
+  return Array.from({ length: SPAN * SPAN }, (_, i) => `${y + Math.floor(i / SPAN)}-${(x + (i % SPAN) + TILES) % TILES}`);
+}
+
 const VERT = `#version 300 es
 in vec2 p; void main(){gl_Position=vec4(p,0.,1.);}`;
 const FRAG = `#version 300 es
@@ -57,8 +64,12 @@ export class Earth {
   private patches = new Map<string, Patch>();
   private tiles = new Map<string, Promise<ImageBitmap | null>>();
   ok = false;
+  /** Image loads still on their way: an export waits for these before it takes a frame. */
+  readonly pending = new Set<Promise<unknown>>();
+  /** Where the imagery comes from. The exported page swaps in its own copies. */
+  static source = (name: string): Promise<Blob> => fetch(`./earth/${name}.jpg`).then(r => (r.ok ? r.blob() : Promise.reject(new Error(name))));
 
-  constructor(readonly canvas: HTMLCanvasElement, private changed: () => void) {
+  constructor(readonly canvas: HTMLCanvasElement, private changed: () => void, private fade = true) {
     const gl = (this.gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' }));
     if (!gl) return;
     const prog = gl.createProgram()!;
@@ -78,8 +89,9 @@ export class Earth {
     this.fetchImage('world').then(b => { if (b) { this.world = this.texture(b); b.close(); this.ok = true; this.changed(); } });
   }
 
+  private track<T>(p: Promise<T>) { this.pending.add(p); p.finally(() => this.pending.delete(p)); return p; }
   private fetchImage(name: string): Promise<ImageBitmap | null> {
-    return fetch(`./earth/${name}.jpg`).then(r => (r.ok ? r.blob() : Promise.reject())).then(b => createImageBitmap(b)).catch(() => null);
+    return this.track(Earth.source(name).then(b => createImageBitmap(b)).catch(() => null));
   }
   private texture(src: TexImageSource) {
     const gl = this.gl!, t = gl.createTexture()!;
@@ -91,12 +103,12 @@ export class Earth {
 
   /** Fetches the sharper ground around a stop. Call ahead of arrival; keeps the last few. */
   prepare(lat: number, lon: number): string {
-    const x = Math.round(mercX(lon) * TILES - SPAN / 2), y = Math.max(0, Math.min(TILES - SPAN, Math.round(mercY(lat) * TILES - SPAN / 2)));
+    const [x, y] = corner(lat, lon);
     const key = `${x},${y}`;
     if (this.gl && !this.patches.has(key)) {
       const p: Patch = { tex: null!, x, y, ready: 0 };
       this.patches.set(key, p);
-      this.build(p).catch(() => this.patches.delete(key));
+      this.track(this.build(p).catch(() => { this.patches.delete(key); }));
       while (this.patches.size > 4) {
         const [old, q] = this.patches.entries().next().value!;
         if (q.tex) this.gl.deleteTexture(q.tex);
@@ -124,6 +136,8 @@ export class Earth {
     this.changed();
   }
 
+  dispose() { this.gl?.getExtension('WEBGL_lose_context')?.loseContext(); }
+
   /** True while a patch is still fading in, so the caller keeps drawing. */
   render(cam: Camera, w: number, h: number, dpr: number, near: string[]): boolean {
     const gl = this.gl;
@@ -144,7 +158,7 @@ export class Earth {
       gl.activeTexture(gl.TEXTURE1 + i);
       gl.bindTexture(gl.TEXTURE_2D, p?.tex ?? this.world);
       if (!p?.ready) continue;
-      mix[i] = Math.min(1, (performance.now() - p.ready) / 500);
+      mix[i] = !this.fade ? 1 : Math.min(1, (performance.now() - p.ready) / 500);
       if (mix[i] < 1) fading = true;
       gl.uniform3f(u['box' + i], ((p.x % TILES) + TILES) % TILES / TILES, p.y / TILES, SPAN / TILES);
     }
