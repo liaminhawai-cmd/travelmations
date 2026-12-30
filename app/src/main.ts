@@ -19,6 +19,7 @@ import { PLACES, samplePhotos } from './sample';
 import { buildTimeline, findPhoto, segAt, settled, type Music, type Timeline } from './timeline';
 import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
 import { AUDIO, DEFAULT_SYNC, drawMusic, readSong, scoreOf, type Song } from './music';
+import { NORMAL, drawTune, type Tune } from './tune';
 import { Soundtrack } from './soundtrack';
 import * as store from './store';
 import type { Edits, Photo, Size, Stop } from './types';
@@ -37,7 +38,7 @@ type View = 'home' | 'work' | 'play';
 function view(v: View) {
   document.body.dataset.view = v;
   $('work').hidden = v !== 'work';
-  if (v !== 'play') { editing(false); music(false); }
+  if (v !== 'play') { editing(false); music(false); feel(false); }
   $('leave').textContent = isSample ? 'Leave the sample' : 'Home';
   // Resizing photos needs the processor more than the backdrop does.
   if (v === 'work') player.pause();
@@ -88,7 +89,7 @@ function rebuild() {
   const wasPlaying = player.playing;
   trip = buildTrip(photos, edits, lap);
   player.plain = !!edits.plain; $('simple').setAttribute('aria-pressed', String(!!edits.plain)); $('unfold').setAttribute('aria-pressed', String(!!edits.unfold));
-  player.speed = edits.speed ?? 1; sound.volume = edits.volume ?? 0.8; ($('speed') as HTMLSelectElement).value = String(player.speed);
+  player.speed = edits.speed ?? 1; sound.volume = edits.volume ?? 0.8; drawTune($('tune'), tuning);
   sharpen();
   const now = trip;
   routing = plot(trip.stops);
@@ -320,7 +321,7 @@ const editor = new Editor({
   startOver: () => { reset(); songs = []; sound.set([]); store.clear().then(() => view('home')); },
 });
 function editing(on: boolean) {
-  if (on) music(false);
+  if (on) { music(false); feel(false); }
   $('panel').hidden = !on;
   document.body.classList.toggle('editing', on);
   $('edit').setAttribute('aria-expanded', String(on));
@@ -445,12 +446,51 @@ player.onTick = tick;
 
 // ---------- music ----------
 function music(on: boolean) {
-  if (on) editing(false);
+  if (on) { editing(false); feel(false); }
   $('music').hidden = !on;
   $('music').style.bottom = $('bar').offsetHeight + 12 + 'px';
   $('tunes').setAttribute('aria-expanded', String(on));
   drawMusic($('music'), tuner);
 }
+// ---------- how it moves ----------
+function feel(on: boolean) {
+  if (on) { editing(false); music(false); }
+  $('tune').hidden = !on;
+  $('tune').style.bottom = $('bar').offsetHeight + 12 + 'px';
+  $('feel').setAttribute('aria-expanded', String(on));
+  drawTune($('tune'), tuning);
+}
+/** The same stops and photos, timed again. Quick enough to follow a slider. */
+function retime(done = true) {
+  const old = player.tl, at = player.time, tl = buildTimeline(trip.stops, cut(), edits);
+  player.retime(tl);
+  player.time = samePlace(old, tl, at);
+  if (done) { drawTrack(); tick(); }
+}
+let moving = 0, before: string | null = null;
+const tuning = {
+  tune: () => edits.tune ?? NORMAL, sync: () => edits.sync ?? DEFAULT_SYNC, speed: () => edits.speed ?? 1, quick: () => !!edits.quick, music: () => songs.length > 0,
+  set: (t: Partial<Tune>, sync: number | undefined, done: boolean) => {
+    before ??= JSON.stringify({ tune: edits.tune, sync: edits.sync });
+    edits.tune = { ...NORMAL, ...edits.tune, ...t };
+    if (sync !== undefined) edits.sync = sync;
+    clearTimeout(moving);
+    if (!done) { moving = window.setTimeout(() => retime(false), 60); return; }
+    const old = JSON.parse(before); before = null;
+    remember(() => { edits.tune = old.tune; edits.sync = old.sync; });
+    save(); retime();
+  },
+  setSpeed: (v: number) => { edits.speed = v === 1 ? undefined : v; player.speed = v; save(); if (songs.length) rebuild(); },
+  setQuick: (on: boolean) => change(e => { e.quick = on || undefined; }),
+  /** Plays the journey into the next stop, which shows every one of these at work. */
+  show: () => {
+    const fly = player.tl.segs.filter(s => s.kind === 'fly'), next = fly.find(s => s.t0 + s.dur > player.time) ?? fly.at(-1);
+    player.selected = null; tools(); player.seek(Math.max(0, (next?.t0 ?? 0) - 0.6)); player.play();
+  },
+  reset: () => { change(e => { delete e.tune; delete e.sync; delete e.speed; }); drawTune($('tune'), tuning); },
+  close: () => { feel(false); $('feel').focus(); },
+};
+$('feel').onclick = () => feel(!!$('tune').hidden);
 function newSongs() { sound.set(songs); store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); }
 const tuner = {
   songs: () => songs, sync: () => edits.sync ?? DEFAULT_SYNC, volume: () => sound.volume, busy: () => listening,
@@ -494,10 +534,9 @@ $('leave').onclick = () => { player.pause(); player.selected = null; tools(); if
 $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
-$('export').onclick = async () => { player.pause(); music(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, songs, music: cut(0) }); };
-$('speed').onchange = () => { const v = +($('speed') as HTMLSelectElement).value; edits.speed = v === 1 ? undefined : v; player.speed = v; save(); if (songs.length) rebuild(); };
+$('export').onclick = async () => { player.pause(); music(false); feel(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, music: cut(0) }); };
 let going = false;
-$('way').onclick = () => { going = player.playing; music(false); editing(false); player.pause(); tools(); showRoute(); };
+$('way').onclick = () => { going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
 function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!trip.stops.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
 $('simple').onclick = () => change(e => { e.plain = !e.plain || undefined; });
 $('unfold').onclick = () => { change(e => { e.unfold = !e.unfold || undefined; }); toast(edits.unfold ? 'The globe opens out flat after every ten years, and at the end.' : 'The globe stays round.', 4000); };
@@ -517,7 +556,10 @@ addEventListener('keydown', async e => {
   if (!/^\p{L}$/u.test(e.key)) return;
   typed = (typed + e.key).slice(-3);
   const word = typed;
-  if (word.length === 3 && await isName(word)) { typed = ''; player.pause(); askName($('open') as HTMLDialogElement, word, unlocked); }
+  if (word.length < 3) return;
+  // Opened once the key is up, or its letter would land in the password box.
+  const up = new Promise(ok => addEventListener('keyup', ok, { once: true }));
+  if (await isName(word) && (await up, !document.querySelector('dialog[open]'))) { typed = ''; player.pause(); askName($('open') as HTMLDialogElement, word, unlocked); }
 });
 
 addEventListener('keydown', e => {
@@ -537,7 +579,7 @@ function saver(on: boolean) {
   if (on === saving) return;
   saving = on; player.loop = on;
   if (on) {
-    editing(false); music(false);
+    editing(false); music(false); feel(false);
     document.documentElement.requestFullscreen?.().catch(() => {});
     stayAwake();
     document.body.classList.add('quiet'); measure();

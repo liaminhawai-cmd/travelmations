@@ -1,4 +1,5 @@
-import type { Within } from './areas';
+import type { Tune } from './tune';
+import type { Pass, Within } from './areas';
 
 export type Mode = 'plane' | 'car' | 'train' | 'bus' | 'ferry' | 'bike' | 'walk' | 'none';
 export type Precision = 'exact' | 'day' | 'month' | 'year';
@@ -84,6 +85,8 @@ export interface Edits {
   unfold?: boolean;
   /** Short hops, with no pause at places without photos. */
   quick?: boolean;
+  /** How it moves, where that has been changed. */
+  tune?: Tune;
   /** Where home was. Unset means work it out, empty means there was none. */
   homes?: Home[];
   /** Km within which photos are one stop, if not automatic. */
@@ -134,6 +137,8 @@ export interface Stop extends Visit {
   note?: string;
   /** The state and the town around it, for lighting up. */
   within?: Within;
+  /** Everywhere gone through over land to get here, which lights up too. */
+  over?: Pass[];
   /** Looked for one and there was none. */
   pathless?: boolean;
 }

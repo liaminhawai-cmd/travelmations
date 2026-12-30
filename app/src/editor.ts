@@ -54,8 +54,6 @@ export class Editor {
       t.quiet.length ? h('h3', {}, 'Left out') : null,
       t.quiet.length ? h('p', { className: 'note' }, 'Places with only a few photos, or that you removed. Add any of them back.') : null,
       ...t.quiet.slice(0, 60).map(s => this.stop(s, false)),
-      h('h3', {}, 'Pace'),
-      h('label', { className: 'tick' }, h('input', { id: 'ed-quick', type: 'checkbox', checked: !!e.quick, onchange: () => host.change(e => { e.quick = !e.quick || undefined; }) }), 'Quick hops, with no pause where there are no photos'),
       h('h3', {}, 'Start over'),
       this.sure
         ? h('div', { className: 'row' }, h('button', { id: 'ed-yes', className: 'main', onclick: () => { this.sure = false; host.startOver(); } }, 'Remove every photo'), h('button', { onclick: () => { this.sure = false; this.render(); } }, 'Keep them'))

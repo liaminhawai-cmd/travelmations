@@ -134,12 +134,13 @@ export async function makePage(trip: Trip, o: Look, progress: Progress, signal: 
   for (const [i, job] of jobs.entries()) { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); await job(); progress(i / jobs.length); }
   const areas: Packed['areas'] = {};
   for (const s of trip.stops) for (const a of [s.within?.state, s.within?.town]) if (a) areas[a.id] = a.polys;
+  for (const s of trip.stops) for (const p of s.over ?? []) areas[p.area.id] = p.area.polys;
   const packed: Packed = {
     areas,
-    title: trip.title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, files,
+    title: trip.title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, files,
     songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), music: o.music && { ...o.music, offset: 0 },
     // Two decimals is about a kilometre: enough for a globe, not enough to find a front door.
-    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, note: s.note, home: s.home, lived: s.lived, state: s.within?.state?.id, town: s.within?.town?.id, stays: s.stays && ['1'], span: s.span?.map(t => Date.UTC(new Date(t).getUTCFullYear(), 6)) as [number, number], path: s.path?.map(([x, y], i, l) => (i && i < l.length - 1 ? [x, y] : [+x.toFixed(2), +y.toFixed(2)]) as [number, number]), shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length || s.home || s.stays),
+    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, note: s.note, home: s.home, lived: s.lived, state: s.within?.state?.id, town: s.within?.town?.id, over: s.over?.map(p => ({ id: p.area.id, town: p.town, at: +p.at.toFixed(3), lon: +p.lon.toFixed(2), lat: +p.lat.toFixed(2) })), stays: s.stays && ['1'], span: s.span?.map(t => Date.UTC(new Date(t).getUTCFullYear(), 6)) as [number, number], path: s.path?.map(([x, y], i, l) => (i && i < l.length - 1 ? [x, y] : [+x.toFixed(2), +y.toFixed(2)]) as [number, number]), shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length || s.home || s.stays),
   };
   const script = await text('./assets/viewer.js'), esc = trip.title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">

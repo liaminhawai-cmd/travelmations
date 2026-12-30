@@ -3,6 +3,8 @@ export interface Areas { pts: Int32Array; areas: { rings: [from: number, to: num
 /** One outline, as longitude and latitude, and a name to tell it apart. */
 export interface Area { id: string; polys: number[][][][] }
 export interface Within { state?: Area; town?: Area }
+/** A state or town gone through on the way, and how far along it begins. */
+export interface Pass { area: Area; town?: boolean; at: number; lon: number; lat: number }
 const Q = 500;
 
 export function decodeAreas(b: Uint8Array): Areas {
@@ -54,4 +56,24 @@ export function thin(polys: number[][][][], degrees: number): number[][][][] {
     if (less.length && less[0].length > 4) out.push(less);
   }
   return out.length ? out : polys;
+}
+
+/** Somewhere passed through: which one, how far along the way it begins (0 to 1), and a point well inside. */
+export interface Crossed { i: number; at: number; lon: number; lat: number }
+/**
+ * Every area a line goes through for at least `least` km, in the order it gets to them. The shortest stretches
+ * are left out because a road beside a border river strays over it on the map, though not on the ground.
+ */
+export function crossed(a: Areas, line: { lon: number; lat: number }[], stepKm: number, least: number): Crossed[] {
+  const pts = line.map(p => [(((p.lon + 540) % 360) - 180) * Q, p.lat * Q] as const), box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of pts) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }
+  const near: [number, Areas['areas'][0][0]][] = [];
+  a.areas.forEach((ps, i) => { for (const p of ps) if (p.box[0] <= box[2] && p.box[2] >= box[0] && p.box[1] <= box[3] && p.box[3] >= box[1]) near.push([i, p]); });
+  const runs = new Map<number, number[]>();
+  let last: (typeof near)[0] | undefined;
+  pts.forEach(([x, y], n) => {
+    if (!last || !holds(a, last[1], x, y)) last = near.find(([, p]) => holds(a, p, x, y));
+    if (last) { const r = runs.get(last[0]); if (r) r.push(n); else runs.set(last[0], [n]); }
+  });
+  return [...runs].filter(([, r]) => r.length * stepKm >= least).map(([i, r]) => { const m = line[r[r.length >> 1]]; return { i, at: r[0] / Math.max(1, pts.length - 1), lon: m.lon, lat: m.lat }; });
 }

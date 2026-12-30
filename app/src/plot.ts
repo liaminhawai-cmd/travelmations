@@ -1,4 +1,5 @@
-import type { Area, Within } from './areas';
+import { geoInterpolate } from 'd3-geo';
+import type { Area, Pass, Within } from './areas';
 import type { Line } from './network';
 import type { Stop } from './types';
 
@@ -23,13 +24,25 @@ const one = (a?: Area) => { if (a && !areas.has(a.id)) areas.set(a.id, a); retur
 /** Fills in each stop's path and surroundings. Returns null if all were already known, else a promise for the rest. */
 export function plot(stops: Stop[]): Promise<void> | null {
   const jobs: Promise<void>[] = [];
-  const get = (key: string, job: object, fill: () => void) => { if (known.has(key)) fill(); else jobs.push(ask(key, job).then(fill)); };
+  const get = (key: string, job: object, fill: () => void | Promise<void>) => { if (known.has(key)) { const more = fill(); if (more) jobs.push(more); } else jobs.push(ask(key, job).then(fill)); };
+  /** The states and towns a line goes through. */
+  const cross = (b: Stop, key: string, line: Line): Promise<void> | undefined => {
+    const fill = () => { const o = known.get(key) as Pass[] | undefined; if (o) b.over = o.map(p => ({ ...p, area: one(p.area)! })); };
+    if (known.has(key)) { fill(); return; }
+    return ask(key, { over: line }).then(fill);
+  };
   stops.forEach((b, i) => {
     const here = `${b.lat.toFixed(3)},${b.lon.toFixed(3)}`, at = (s: Stop) => ({ lat: s.lat, lon: s.lon }), a = stops[i - 1];
     get(here, { within: at(b) }, () => { const w = known.get(here) as Within | undefined; if (w) b.within = { state: (w.state = one(w.state)), town: (w.town = one(w.town)) }; });
-    if (!a || b.by === 'plane' || b.by === 'none' || b.traced) return;
+    if (!a || b.by === 'plane' || b.by === 'none') return;
     const key = `${b.by},${a.lat.toFixed(3)},${a.lon.toFixed(3)},${here}`;
-    get(key, { mode: b.by, a: at(a), b: at(b) }, () => { const l = known.get(key) as Line | null | undefined; b.path = l ?? undefined; b.pathless = l === null; });
+    if (b.traced && b.path) { const c = cross(b, `over,${key},${b.path.length},${b.path[b.path.length >> 1]}`, b.path); if (c) jobs.push(c); return; }
+    if (b.traced) return;
+    get(key, { mode: b.by, a: at(a), b: at(b) }, () => { const l = known.get(key) as Line | null | undefined; b.path = l ?? undefined; b.pathless = l === null;
+      // With no road to follow, a drive is drawn straight across, so that is what lights up.
+      const line = l ?? (l === null && b.by !== 'ferry' ? Array.from({ length: 73 }, (_, i) => geoInterpolate([a.lon, a.lat], [b.lon, b.lat])(i / 72)) : null);
+      if (line) return cross(b, 'over,' + key, line);
+    });
   });
   return jobs.length ? Promise.all(jobs).then(() => {}) : null;
 }

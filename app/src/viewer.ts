@@ -4,16 +4,17 @@ import { Player } from './player';
 import { buildTimeline } from './timeline';
 import { Soundtrack } from './soundtrack';
 import type { Music } from './timeline';
+import type { Tune } from './tune';
 import type { Mode, Photo, Size, Stop } from './types';
 
 export interface Packed {
-  title: string; speed: number; plain: boolean; unfold?: boolean; quick?: boolean;
+  title: string; speed: number; plain: boolean; unfold?: boolean; quick?: boolean; tune?: Tune;
   songs: { file: string; duration: number }[]; music?: Music;
   /** Pictures, songs and map tiles by name, as data: addresses. */
   files: Record<string, string>;
   /** Outlines of the states and towns visited. */
   areas: Record<string, number[][][][]>;
-  stops: { name: string; country: string; dates: string; lat: number; lon: number; count: number; by: Mode; note?: string; home?: boolean; lived?: boolean; state?: string; town?: string; stays?: string[]; span?: [number, number]; path?: [number, number][]; shown: { file: string; aspect: number; size: Size }[] }[];
+  stops: { name: string; country: string; dates: string; lat: number; lon: number; count: number; by: Mode; note?: string; home?: boolean; lived?: boolean; state?: string; town?: string; over?: { id: string; town?: boolean; at: number; lon: number; lat: number }[]; stays?: string[]; span?: [number, number]; path?: [number, number][]; shown: { file: string; aspect: number; size: Size }[] }[];
 }
 
 /** Not fetch: a page opened straight from disk may not be allowed to fetch even its own data. */
@@ -27,7 +28,7 @@ Earth.source = async name => { const f = trip.files['earth/' + name]; if (!f) th
 
 const areas = new Map(Object.entries(trip.areas).map(([id, polys]) => [id, { id, polys }]));
 const stops = trip.stops.map((s, i) => ({
-  ...s, within: { state: areas.get(s.state!), town: areas.get(s.town!) }, key: String(i), density: 0, photos: { length: s.count },
+  ...s, within: { state: areas.get(s.state!), town: areas.get(s.town!) }, over: s.over?.map(p => ({ ...p, area: areas.get(p.id)! })), key: String(i), density: 0, photos: { length: s.count },
   shown: s.shown.map(p => { const b = blob(trip.files[p.file]); return { size: p.size, photo: { id: p.file, aspect: p.aspect, view: b, thumb: b } as Photo }; }),
 }) as unknown as Stop);
 

@@ -1,8 +1,9 @@
-import { easeCubicInOut } from 'd3-ease';
+import { easePolyInOut } from 'd3-ease';
 import { geoInterpolate } from 'd3-geo';
 import type { Camera } from './earth';
 import { RAD, angle, centre, clamp } from './geo';
 import { UNFOLD, segAt, type Timeline } from './timeline';
+import { NORMAL, times, type Tune } from './tune';
 import type { Rect } from './collage';
 import type { Stop } from './types';
 
@@ -26,15 +27,24 @@ export function layout(w: number, h: number, bottom: number): Layout {
 }
 
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
-const ramp = (x: number, a: number, b: number) => easeCubicInOut(clamp((x - a) / (b - a), 0, 1));
+/** Eases in and out. The higher the power, the longer it hangs back and the harder it then goes. */
+const power = (snap = 0.5) => 3 * times(snap, 1.7);
+const ramp = (x: number, a: number, b: number, e = 3) => easePolyInOut.exponent(e)(clamp((x - a) / (b - a), 0, 1));
+
+/** Out and back again: 0 at both ends, 1 in the middle. Smooth is softer at the ends, snappy whips across and stays longer. */
+function swell(k: number, p: number, snap: number) {
+  const s = Math.max(0, Math.sin(Math.PI * k)) ** (snap < 0.5 ? lerp(2, p, snap * 2) : p), e = 1 + 1.6 * Math.max(0, snap - 0.5);
+  return s ** e / (s ** e + (1 - s) ** e);
+}
 
 /** Zoom at each stop: close enough to feel there, wide enough to keep a neighbour or two in reach. */
-export function stopZooms(stops: Stop[], quick = false, stray: (leg: number) => number = () => 0) {
+export function stopZooms(stops: Stop[], quick = false, stray: (leg: number) => number = () => 0, tune: Tune = NORMAL) {
+  const more = times(tune.close, 2.6);
   // Hopping along, the view must already be wide enough for the next leg, and never lurch.
-  if (quick) return stops.map((_, i) => clamp(0.35 / Math.max(0.02, i ? stray(i - 1) : 0, i < stops.length - 1 ? stray(i) : 0), 1, 14));
+  if (quick) return stops.map((_, i) => clamp(0.35 / Math.max(0.02, i ? stray(i - 1) : 0, i < stops.length - 1 ? stray(i) : 0) * more, 1, 24));
   return stops.map((s, i) => {
     const near = [stops[i - 1], stops[i + 1]].filter(Boolean).map(o => angle(s.lat, s.lon, o.lat, o.lon));
-    return clamp(0.6 / Math.max(0.01, Math.min(...near, 1)), 2.2, 24);
+    return clamp(clamp(0.6 / Math.max(0.01, Math.min(...near, 1)), 2.2, 24) * more, 1.1, 48);
   });
 }
 
@@ -45,6 +55,9 @@ export function cameraAt(stops: Stop[], zooms: number[], tl: Timeline, t: number
   const make = (lat: number, lon: number, z: number, pin: number): Camera =>
     ({ lat: clamp(lat, -80, 80), lon, R: L.R * z, cx: lerp(L.free[0], L.pinned[0], pin), cy: lerp(L.free[1], L.pinned[1], pin) });
 
+  const { pull, snap } = tl.tune ?? NORMAL, e3 = power(snap);
+  /** Past the middle, further out than it takes to see the whole leg. */
+  const part = Math.min(1, 0.35 + 1.3 * pull), beyond = Math.max(0, 2 * pull - 1) * Math.log(1.9);
   /** Hopping along, the globe only moves aside for photos. */
   const aside = (i: number) => (tl.quick && !stops[i]?.shown.length ? 0 : 1);
 
@@ -58,13 +71,14 @@ export function cameraAt(stops: Stop[], zooms: number[], tl: Timeline, t: number
     return make(s.lat, s.lon, zooms[seg.stop], aside(seg.stop));
   }
   if (seg.kind === 'fly') {
-    const a = stops[seg.from], b = stops[seg.to], d = angle(a.lat, a.lon, b.lat, b.lon);
-    const way = guide?.follow(seg.from, flight(k)) ?? null, p = way ? [way.lon, way.lat] : geoInterpolate([a.lon, a.lat], [b.lon, b.lat])(flight(k));
-    if (tl.quick) return make(p[1], p[0], Math.exp(lerp(Math.log(zooms[seg.from]), Math.log(zooms[seg.to]), easeCubicInOut(k))), lerp(aside(seg.from), aside(seg.to), easeCubicInOut(k)));
+    const a = stops[seg.from], b = stops[seg.to], d = angle(a.lat, a.lon, b.lat, b.lon), u = flight(k, snap);
+    const way = guide?.follow(seg.from, u) ?? null, p = way ? [way.lon, way.lat] : geoInterpolate([a.lon, a.lat], [b.lon, b.lat])(u);
+    const least = Math.log(0.62), out = (z: number) => Math.min(z, Math.max(least, z - beyond));
+    if (tl.quick) { const e = ramp(k, 0, 1, e3), z = lerp(Math.log(zooms[seg.from]), Math.log(zooms[seg.to]), e); return make(p[1], p[0], Math.exp(lerp(z, out(z), swell(k, 1.3, snap))), lerp(aside(seg.from), aside(seg.to), e)); }
     const z = Math.log(lerp(zooms[seg.from], zooms[seg.to], k));
     // Planes pull back to take in the arc. On the ground, move in until the road fills the view.
     const top = way ? Math.log(clamp(2.1 / Math.max(d, guide!.stray(seg.from) * 0.8), 1.6, 40)) : Math.min(z, Math.log(clamp(1.5 / d, 1, 14)));
-    return make(p[1], p[0], Math.exp(lerp(z, top, Math.sin(Math.PI * k) ** (way ? 0.7 : 1.3))), 1 - ramp(k, 0, 0.35) + ramp(k, 0.65, 1));
+    return make(p[1], p[0], Math.exp(lerp(z, out(lerp(z, top, part)), swell(k, way ? 0.7 : 1.3, snap))), 1 - ramp(k, 0, 0.35, e3) + ramp(k, 0.65, 1, e3));
   }
   if (seg.kind === 'unfold') {
     const t0 = t - seg.t0, a = ramp(t0, 0, UNFOLD) - (seg.last ? 0 : ramp(t0, seg.dur - UNFOLD, seg.dur)), f = guide?.fit(seg.stop) ?? { lon: 150, lat: 0, x: 360, y: 180 };
@@ -77,7 +91,7 @@ export function cameraAt(stops: Stop[], zooms: number[], tl: Timeline, t: number
   const p = geoInterpolate([s.lon, s.lat], [all.lon, all.lat])(e);
   return make(p[1], p[0] + 14 * ramp(k, 0.3, 1), Math.exp(lerp(Math.log(zooms.at(-1)!), Math.log(wideZoom), e)), (1 - e) * aside(stops.length - 1));
 }
-export const flight = (k: number) => ramp(k, 0.06, 0.97);
+export const flight = (k: number, snap?: number) => ramp(k, 0.06, 0.97, power(snap));
 
 /** How far round is still in front when the globe is partly opened out. */
 export const edge = (a: number, lat = 0) => { const c = a / Math.max(1e-6, (1 - a) * Math.cos(lat)); return c >= 1 ? Math.PI : Math.acos(-c); };

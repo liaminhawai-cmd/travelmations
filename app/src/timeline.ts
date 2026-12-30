@@ -1,5 +1,6 @@
 import type { Beat, Score } from './beats';
 import { angle, clamp, EARTH_KM } from './geo';
+import { NORMAL, times, type Tune } from './tune';
 import type { Photo, Size, Stop } from './types';
 
 export interface Shown { photo: Photo; size: Size }
@@ -18,9 +19,11 @@ export interface Timeline {
   segs: Seg[]; dur: number;
   /** Beats in timeline seconds, and how hard to follow them (0 to 1). */
   beats: Beat[]; sync: number;
-  quick?: boolean;
+  quick?: boolean; tune?: Tune;
 }
-export interface Style { unfold?: boolean; quick?: boolean }
+export interface Style { unfold?: boolean; quick?: boolean; tune?: Tune }
+/** What the feel sliders do to times. */
+const paces = ({ travel, hold, snap }: Tune = NORMAL) => ({ go: times(travel, 0.5), stay: times(hold, 2.2), ease: times(snap, 0.55) });
 export const UNFOLD = 3, FLAT = 6;
 const decade = (s?: Stop) => (s?.span ? Math.floor(new Date(s.span[0]).getUTCFullYear() / 10) * 10 : NaN);
 /** What to call the ten years that end at this stop, if they do. */
@@ -55,7 +58,7 @@ export function paginate(shown: Shown[]): Shown[][] {
   return pages;
 }
 
-export const spreadTime = (n: number) => SETTLE + STAGGER * (n - 1) + 1.9 + 0.38 * n + LEAVE;
+export const spreadTime = (n: number, stay = 1, ease = 1) => (SETTLE + STAGGER * (n - 1) + LEAVE) * ease + (1.9 + 0.38 * n) * stay;
 
 const flyTime = (a: Stop, b: Stop) => {
   const d = angle(a.lat, a.lon, b.lat, b.lon) * EARTH_KM;
@@ -66,25 +69,25 @@ const flyTime = (a: Stop, b: Stop) => {
 export function buildTimeline(stops: Stop[], music?: Music, style: Style = {}): Timeline {
   if (!stops.length) return { segs: [], dur: 0, beats: [], sync: 0 };
   if (music && music.sync > 0 && music.score.beats.length > 8) return onTheBeat(stops, music, style);
-  const segs: Seg[] = [];
+  const segs: Seg[] = [], { go, stay, ease } = paces(style.tune);
   let t = 0;
   const add = (s: Seg) => { segs.push(s); t += s.dur; };
   add({ kind: 'intro', t0: 0, dur: 3.2 });
   stops.forEach((stop, i) => {
-    if (i) add({ kind: 'fly', t0: t, dur: style.quick ? HOP : flyTime(stops[i - 1], stop), from: i - 1, to: i });
+    if (i) add({ kind: 'fly', t0: t, dur: (style.quick ? HOP : flyTime(stops[i - 1], stop)) * go, from: i - 1, to: i });
     let u = t + ARRIVE;
     const spreads = paginate(stop.shown).map(items => {
-      const s: Spread = { t0: u, dur: spreadTime(items.length), items, enter: items.map((_, i) => i * STAGGER), settle: SETTLE, leave: LEAVE };
+      const s: Spread = { t0: u, dur: spreadTime(items.length, stay, ease), items, enter: items.map((_, i) => i * STAGGER * ease), settle: SETTLE * ease, leave: LEAVE * ease };
       u += s.dur;
       return s;
     });
-    add({ kind: 'stop', t0: t, dur: u - t + (spreads.length ? 0.15 : style.quick ? REST - ARRIVE : stop.home && !stop.lived ? 1.2 : 1.9), stop: i, spreads });
+    add({ kind: 'stop', t0: t, dur: spreads.length ? u - t + 0.15 : (style.quick ? REST : ARRIVE + (stop.home && !stop.lived ? 1.2 : 1.9)) * stay, stop: i, spreads });
     const ten = style.unfold && tenYears(stops, i);
     if (ten) add({ kind: 'unfold', t0: t, dur: UNFOLD * 2 + FLAT, stop: i, words: ten, last: false });
   });
   add({ kind: 'outro', t0: t, dur: 5 });
   if (style.unfold) add({ kind: 'unfold', t0: t, dur: UNFOLD + FLAT, stop: stops.length - 1, words: '', last: true });
-  return { segs, dur: t, beats: [], sync: 0, quick: style.quick };
+  return { segs, dur: t, beats: [], sync: 0, quick: style.quick, tune: style.tune };
 }
 
 const mix = (a: number, b: number, k: number) => a + (b - a) * k;
@@ -106,7 +109,8 @@ function* beatRun({ score, speed, offset = 0 }: Music): Generator<Beat> {
 function onTheBeat(stops: Stop[], music: Music, style: Style): Timeline {
   const { sync } = music, run = beatRun(music), beats: Beat[] = [];
   const upTo = (t: number) => { while (!beats.length || beats.at(-1)!.t < t) beats.push(run.next().value as Beat); };
-  const pace = mix(1.25, 0.6, sync), settle = mix(1.2, 0.34, sync), leave = mix(0.7, 0.24, sync);
+  const { go, stay, ease } = paces(style.tune);
+  const pace = mix(1.25, 0.6, sync) * stay, settle = mix(1.2, 0.34, sync) * ease, leave = mix(0.7, 0.24, sync) * ease;
   const calm = sync < 0.34, brisk = sync >= 0.67;
 
   /** The best beat near `want`, never before `least`. */
@@ -126,11 +130,11 @@ function onTheBeat(stops: Stop[], music: Music, style: Style): Timeline {
   const segs: Seg[] = [];
   let t = 0;
   const until = (end: number, s: Record<string, unknown>) => { segs.push({ t0: t, dur: end - t, ...s } as Seg); t = end; };
-  until(beats[pick(3.2 * pace, 1.8, true)].t, { kind: 'intro' });
+  until(beats[pick(3.2 * mix(1.25, 0.6, sync), 1.8, true)].t, { kind: 'intro' });
   stops.forEach((stop, i) => {
     if (i) {
-      const want = style.quick ? HOP : flyTime(stops[i - 1], stop) * mix(1.2, 0.75, sync);
-      until(beats[pick(t + want, t + (style.quick ? 0.8 : 1.3), !style.quick, want * 0.6 * sync)].t, { kind: 'fly', from: i - 1, to: i });
+      const want = (style.quick ? HOP : flyTime(stops[i - 1], stop) * mix(1.2, 0.75, sync)) * go;
+      until(beats[pick(t + want, t + (style.quick ? 0.8 : 1.3) * Math.min(1, go), !style.quick, want * 0.6 * sync)].t, { kind: 'fly', from: i - 1, to: i });
     }
     const spreads: Spread[] = [];
     let u = t + 0.1;
@@ -155,14 +159,14 @@ function onTheBeat(stops: Stop[], music: Music, style: Style): Timeline {
       spreads.push({ t0, dur: off + leave - t0, items, enter: hits.map(h => h - settle * LANDS - t0), settle, leave });
       u = off + leave;
     }
-    if (!spreads.length) u = beats[style.quick ? pick(t + REST, t + 0.3, false) : pick(t + (stop.home && !stop.lived ? 1.8 : 2.5) * pace, t + 0.9, true)].t - 0.1;
+    if (!spreads.length) u = beats[style.quick ? pick(t + REST * stay, t + 0.3, false) : pick(t + (stop.home && !stop.lived ? 1.8 : 2.5) * pace, t + 0.9, true)].t - 0.1;
     until(u + 0.1, { kind: 'stop', stop: i, spreads });
     const ten = style.unfold && tenYears(stops, i);
     if (ten) until(beats[pick(t + UNFOLD * 2 + FLAT, t + UNFOLD * 2 + 2, true)].t, { kind: 'unfold', stop: i, words: ten, last: false });
   });
   until(beats[pick(t + 5, t + 4, true)].t, { kind: 'outro' });
   if (style.unfold) until(beats[pick(t + UNFOLD + FLAT, t + UNFOLD + 3, true)].t, { kind: 'unfold', stop: stops.length - 1, words: '', last: true });
-  return { segs, dur: t, beats: beats.filter(b => b.t <= t), sync, quick: style.quick };
+  return { segs, dur: t, beats: beats.filter(b => b.t <= t), sync, quick: style.quick, tune: style.tune };
 }
 
 export function segAt(tl: Timeline, t: number): Seg {

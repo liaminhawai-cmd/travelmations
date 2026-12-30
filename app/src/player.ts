@@ -51,6 +51,8 @@ export class Player {
   /** Countries, near and far versions, and which one each stop is in. */
   private near: Country[] = []; private far = new Map<string, Shape[]>();
   private visits: (Country | null)[] = [];
+  /** Countries gone through to reach each stop, and how far along they begin. */
+  private through: { c: Country; at: number }[][] = [];
   private zooms: number[] = [];
   private x: CanvasRenderingContext2D;
   private earth: Earth;
@@ -93,14 +95,16 @@ export class Player {
     this.stops = stops; this.tl = tl; this.title = title;
     this.legs = stops.slice(1).map((s, i) => leg(stops[i], s));
     this.fits.clear();
-    this.zooms = stopZooms(stops, tl.quick, i => this.legs[i].far);
+    this.zooms = stopZooms(stops, tl.quick, i => this.legs[i].far, tl.tune);
     this.locate();
     this.boxes.clear();
     this.time = Math.min(this.time, tl.dur);
     this.draw();
   }
+  /** The same trip at another pace. */
+  retime(tl: Timeline) { this.tl = tl; this.zooms = stopZooms(this.stops, tl.quick, i => this.legs[i].far, tl.tune); this.boxes.clear(); this.draw(); }
   /** Roads and rails arrive a moment after the trip does. */
-  reroute() { this.legs = this.stops.slice(1).map((s, i) => leg(this.stops[i], s)); this.draw(); }
+  reroute() { this.legs = this.stops.slice(1).map((s, i) => leg(this.stops[i], s)); this.locate(); this.draw(); }
   /** Where the camera looks on a leg that follows a road: the vehicle, with the bends averaged out. */
   private follow = (i: number, u: number) => {
     const l = this.legs[i];
@@ -126,7 +130,9 @@ export class Player {
     }
     return this.fits.get(key)!;
   }
-  private locate() { this.visits = this.near.length ? this.stops.map(s => findCountry(this.near, s.lon, s.lat)) : []; }
+  private locate() { this.visits = this.near.length ? this.stops.map(s => findCountry(this.near, s.lon, s.lat)) : [];
+    this.through = this.near.length ? this.stops.map(s => (s.over ?? []).flatMap(p => { const c = p.town ? null : findCountry(this.near, p.lon, p.lat); return c ? [{ c, at: p.at }] : []; })) : [];
+  }
   /** 1 on the beat, falling away before the next. */
   private pulse() {
     const { beats, sync } = this.tl;
@@ -134,7 +140,7 @@ export class Player {
     let lo = 0, hi = beats.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (beats[m].t <= this.time) lo = m + 1; else hi = m; }
     const b = beats[lo - 1];
-    return b ? sync * (0.35 + 0.65 * b.energy) * (b.bar ? 1 : 0.7) * Math.exp(-(this.time - b.t) / 0.16) : 0;
+    return b ? sync * 2 * (this.tl.tune?.bounce ?? 0.5) * (0.35 + 0.65 * b.energy) * (b.bar ? 1 : 0.7) * Math.exp(-(this.time - b.t) / 0.16) : 0;
   }
   draw() { this.dirty = true; }
   /** Drops the loaded copy of a picture that has been remade. */
@@ -204,6 +210,8 @@ export class Player {
       return { lat: clamp(p.lat * 0.7 - 31, -60, 30), lon: p.lon - 6, R: Math.min(Math.max(L.w * 0.42, L.h * 0.42), L.h * 0.62), cx: L.w / 2, cy: L.h * 0.54 };
     }
     const c = cameraAt(this.stops, this.zooms, this.tl, this.time, this.L, { follow: this.follow, stray: i => this.legs[i].far, fit: i => this.fit(i) }), flat = c.flat ?? 0;
+    // Set hard enough, the whole globe kicks.
+    c.R *= 1 + 0.05 * Math.max(0, 2 * (this.tl.tune?.bounce ?? 0.5) - 1) * this.pulse();
     if (flat) return { ...c, lat: clamp(c.lat + this.look.lat * (1 - flat), -85, 85), lon: c.lon + this.look.lon, cy: c.cy + this.look.lat * flat * c.R * Math.PI / 180, R: c.R * this.look.z };
     return { ...c, lat: clamp(c.lat + this.look.lat, -85, 85), lon: c.lon + this.look.lon, R: Math.max(this.L.R * 0.6, c.R * this.look.z) };
   }
@@ -239,9 +247,9 @@ export class Player {
     const here = seg.kind === 'stop' || seg.kind === 'unfold' ? seg.stop : seg.kind === 'fly' ? seg.from : seg.kind === 'intro' ? -1 : this.stops.length - 1;
     const k = clamp((this.time - seg.t0) / seg.dur, 0, 1);
     for (let i = 0; i < Math.min(this.legs.length, here); i++) this.route(cam, this.legs[i], 1);
-    if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k));
+    if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap));
     this.pins(cam, seg, here);
-    if (seg.kind === 'fly') this.vehicle(cam, this.legs[seg.from], flight(k));
+    if (seg.kind === 'fly') this.vehicle(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap));
     if (seg.kind === 'fly') this.caption(this.stops[seg.to], clamp((this.time - seg.t0) / 0.25, 0, 1)); else if (seg.kind === 'stop') this.caption(this.stops[seg.stop], 1);
     if (seg.kind === 'unfold') { const a = cam.flat ?? 0; if (seg.last) this.words(1, true); else this.words(a, false, seg.words); }
     this.year(seg, k);
@@ -290,10 +298,22 @@ export class Player {
       const rush = Math.min(1, (seg.dur * 0.9) / 1.9);
       return i > seg.stop ? 0 : easeCubicOut(clamp((this.time - seg.t0 - wait * rush) / (takes * rush), 0, 1));
     };
+    /** The same for somewhere on the way to stop i, which lights as the vehicle gets there. */
+    const passing = (i: number, at: number) => {
+      const reached = (f: number) => clamp((f - at) / Math.min(0.06, 1 - Math.min(at, 0.98)), 0, 1);
+      if (landing) return reached(u - i + 1);
+      if (seg.kind === 'intro') return 0;
+      if (seg.kind === 'fly') return i <= seg.from ? 1 : i === seg.to ? reached(flight((this.time - seg.t0) / seg.dur, this.tl.tune?.snap)) : 0;
+      return seg.kind === 'stop' || seg.kind === 'unfold' ? +(i <= seg.stop) : 1;
+    };
+    const crossedTowns = new Map<Area, number>();
     const most = <T>(m: Map<T, number>, key: T | null | undefined, k: number) => { if (key && k > (m.get(key) ?? 0)) m.set(key, k); };
     this.stops.forEach((s, i) => {
       most(countries, this.visits[i], glow(i, 1, 0.9));
       most(states, s.within?.state, glow(i, 0.45, 0.8));
+      for (const p of this.through[i] ?? []) most(countries, p.c, passing(i, p.at));
+      // The towns at either end have their own moment, on arrival.
+      for (const p of s.over ?? []) if (!p.town) most(states, p.area, passing(i, p.at)); else if (!landing && p.area !== s.within?.town) most(crossedTowns, p.area, passing(i, p.at));
       const k = landing ? 0 : glow(i, 0, 0.6), key = `${s.lat.toFixed(2)},${s.lon.toFixed(2)}`;
       if (k > (towns.get(key)?.k ?? 0)) towns.set(key, { stop: s, k });
     });
@@ -311,6 +331,8 @@ export class Player {
     };
     for (const [c, k] of countries) light((!close && this.far.get(c.id)) || c.shapes, k, 'rgb(50,48,36)', '#83966f', drawn ? '#10180f' : 'rgba(255,252,235,.6)', drawn ? 0.8 : 1);
     for (const [a, k] of states) light(this.shapesOf(a, cam.R > 2200), k, 'rgb(74,69,51)', '#a9bd92', drawn ? 'rgba(16,24,15,.75)' : 'rgba(255,252,235,.85)', drawn ? 0.8 : 1.1);
+    // Specks from far out, so not worth drawing there.
+    if (cam.R > 1400) for (const [a, k] of crossedTowns) light(this.shapesOf(a, true), k * clamp((cam.R - 1400) / 600, 0, 1), 'rgb(120,113,90)', '#d5e3bf', '', 0);
     for (const { stop, k } of towns.values()) {
       const p = project(cam, stop.lat, stop.lon);
       if (p.z < 0.05) continue;

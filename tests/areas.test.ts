@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { geoArea, geoContains } from 'd3-geo';
 import { describe, expect, it } from 'vitest';
-import { areaAt, decodeAreas, outline, thin } from '../app/src/areas';
+import { areaAt, crossed, decodeAreas, outline, thin } from '../app/src/areas';
+import { decode, evenly, findRoute, lineKm } from '../app/src/network';
 
 const open = (n: string) => decodeAreas(gunzipSync(readFileSync(new URL(`../earth/${n}.bin`, import.meta.url))));
 const states = open('states'), towns = open('towns');
@@ -34,5 +35,18 @@ describe('states and towns', () => {
     const full = outline(states, st('Melbourne')), less = thin(full, 0.09), count = (a: number[][][][]) => a.flat(2).length;
     expect(count(less)).toBeLessThan(count(full) * 0.6);
     expect(geoContains({ type: 'MultiPolygon', coordinates: less }, [144.96, -37])).toBe(true);
+  });
+  it('lights every state a drive goes through, in order, and none it only runs beside', () => {
+    const roads = decode(gunzipSync(readFileSync(new URL('../earth/roads.bin', import.meta.url))));
+    const drive = (a: [number, number], b: [number, number]) => { const l = findRoute(roads, 'car', { lat: a[0], lon: a[1] }, { lat: b[0], lon: b[1] })!, n = Math.round(lineKm(l)); return crossed(states, evenly(l, n), lineKm(l) / n, 5); };
+    const at = (lat: number, lon: number) => areaAt(states, lon, lat, 30), Brisbane: [number, number] = [-27.47, 153.03];
+    const north = drive(P.Melbourne, Brisbane);
+    expect(north.map(c => c.i)).toEqual([st('Melbourne'), at(-32.25, 148.6), at(...Brisbane)]);
+    expect(north[0].at).toBeLessThan(0.02);
+    for (let i = 1; i < north.length; i++) expect(north[i].at).toBeGreaterThan(north[i - 1].at);
+    for (const c of north) expect(areaAt(states, c.lon, c.lat, 0)).toBe(c.i);
+    expect(drive(P.Melbourne, P.Geelong).map(c => c.i)).toEqual([st('Melbourne')]);
+    // Los Angeles to Denver goes by way of Nevada and Utah, or Arizona and New Mexico.
+    expect(drive(P.LosAngeles, [39.74, -104.99]).length).toBeGreaterThanOrEqual(4);
   });
 });
