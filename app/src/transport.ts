@@ -19,8 +19,8 @@ export const MODES: Record<Mode, { label: string; verb: string; colour: string; 
  * A short hop over water is a ferry.
  */
 export function guessMode(a: Visit, b: Visit, abroad: boolean): Mode {
-  const d = km(a, b), last = a.photos.at(-1)!, first = b.photos[0];
-  const hours = last.precision === 'exact' && first.precision === 'exact' ? (first.t! - last.t!) / HOUR : Infinity;
+  const d = km(a, b), last = a.photos.at(-1), first = b.photos[0];
+  const hours = last?.precision === 'exact' && first?.precision === 'exact' ? (first.t! - last.t!) / HOUR : Infinity;
   const la = landmass(a.lon, a.lat), lb = landmass(b.lon, b.lat);
   if (la && lb && la !== lb) return d < 120 ? 'ferry' : 'plane';
   if ((abroad && d > 100) || d > 600) return 'plane';
@@ -76,11 +76,20 @@ export function drawVehicle(x: CanvasRenderingContext2D, mode: Mode, colour = MO
 /** Whether it turns to face the way it is going. */
 export const turns = (m: Mode) => m !== 'bike' && m !== 'walk';
 
-export function vehicleIcon(mode: Mode, size = 30): HTMLCanvasElement {
+/** A little house, for home. */
+export function drawHouse(x: CanvasRenderingContext2D) {
+  x.lineJoin = 'round'; x.strokeStyle = INK; x.lineWidth = 3.4;
+  const path = () => { x.beginPath(); x.moveTo(0, -20); x.lineTo(21, -1); x.lineTo(14, -1); x.lineTo(14, 18); x.lineTo(-14, 18); x.lineTo(-14, -1); x.lineTo(-21, -1); x.closePath(); };
+  path(); x.stroke(); x.fillStyle = '#ffc233'; x.fill();
+  x.fillStyle = INK; x.fillRect(-4.5, 4, 9, 14);
+}
+
+export function vehicleIcon(mode: Mode | 'home', size = 30): HTMLCanvasElement {
   const c = document.createElement('canvas'), d = Math.min(3, devicePixelRatio || 1);
   c.width = c.height = size * d; c.style.width = c.style.height = size + 'px'; c.setAttribute('aria-hidden', 'true');
   const x = c.getContext('2d')!;
   x.translate(c.width / 2, c.height / 2); x.scale((size * d) / 54, (size * d) / 54);
+  if (mode === 'home') { drawHouse(x); return c; }
   if (turns(mode) && mode !== 'none') x.rotate(Math.PI / 4);
   drawVehicle(x, mode);
   return c;

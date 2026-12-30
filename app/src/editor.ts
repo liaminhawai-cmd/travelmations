@@ -1,3 +1,4 @@
+import { vehicleIcon } from './transport';
 import { leaveOut } from './trip';
 import { $, h, plural } from './dom';
 import { thumbUrl } from './images';
@@ -30,7 +31,7 @@ export class Editor {
   private sure = false;
   constructor(private host: EditorHost) {}
 
-  show(stop: Stop | null) { if (stop && !stop.photos.some(p => p.id === this.open)) { this.open = stop.key; this.limit = PAGE; } this.render(); }
+  show(stop: Stop | null) { if (stop && stop.key !== this.open && !stop.photos.some(p => p.id === this.open)) { this.open = stop.key; this.limit = PAGE; } this.render(); }
 
   render() {
     const panel = $('panel');
@@ -48,7 +49,7 @@ export class Editor {
       missing ? h('p', {}, h('button', { id: 'ed-missing', className: 'warn', onclick: () => host.fixMissing() }, `${plural(missing, 'photo')} still ${missing === 1 ? 'needs' : 'need'} a place or date`)) : null,
       h('label', { htmlFor: 'ed-title' }, 'Title', title),
       h('div', { className: 'pair' }, h('label', { htmlFor: 'ed-from' }, 'From', from), h('label', { htmlFor: 'ed-to' }, 'To', to)),
-      t.maxTarget > 1 ? h('label', { htmlFor: 'ed-stops' }, 'Number of stops: ', out, range) : null,
+      t.maxTarget > 1 ? h('label', { htmlFor: 'ed-stops' }, t.homes.length ? 'Stops away from home: ' : 'Number of stops: ', out, range) : null,
       h('h3', {}, 'Stops'),
       ...t.stops.map(s => this.stop(s, true)),
       t.quiet.length ? h('h3', {}, 'Left out') : null,
@@ -67,12 +68,12 @@ export class Editor {
   }
 
   private stop(s: Stop, on: boolean) {
-    const { host } = this, open = s.photos.some(p => p.id === this.open), cover = (s.shown.find(x => x.size >= 3) ?? s.shown[0])?.photo ?? s.photos[0];
+    const { host } = this, open = s.key === this.open || s.photos.some(p => p.id === this.open), cover = (s.shown.find(x => x.size >= 3) ?? s.shown[0])?.photo ?? s.photos[0] as Photo | undefined;
     const head = h('button', { id: `st-${s.key}`, 'aria-expanded': String(open), onclick: () => {
       this.open = open ? null : s.key; this.limit = PAGE;
       if (!open && on) host.select(null, s);
       this.render();
-    } }, h('img', { src: thumbUrl(cover) || undefined, alt: '' }), h('div', {}, h('b', {}, s.name), h('span', {}, s.dates)), h('span', {}, on ? `${s.shown.length} of ${s.photos.length}` : plural(s.photos.length, 'photo')));
+    } }, cover ? h('img', { src: thumbUrl(cover) || undefined, alt: '' }) : vehicleIcon('home', 40), h('div', {}, h('b', {}, s.name), h('span', {}, s.dates)), h('span', {}, !s.photos.length ? '' : on ? `${s.shown.length} of ${s.photos.length}` : plural(s.photos.length, 'photo')));
     if (!open) return h('div', { className: 'place' }, head);
 
     const shown = new Map(s.shown.map(x => [x.photo.id, x.size])), sel = s.photos.find(p => p.id === host.selected());
@@ -80,7 +81,7 @@ export class Editor {
     const set = (keep: boolean) => host.change(e => { if (keep) this.override(e, s, { include: true }); else leaveOut(e, s); });
     return h('div', { className: 'place' }, head, h('div', { className: 'inside' },
       on ? h('label', { htmlFor: 'st-name' }, 'Name', name) : null,
-      on ? h('p', { className: 'note' }, 'Outlined photos are in the animation. Tap one to resize it or take it out, tap a faded one to add it.') : null,
+      on && s.photos.length ? h('p', { className: 'note' }, 'Outlined photos are in the animation. Tap one to resize it or take it out, tap a faded one to add it.') : null,
       h('div', { className: 'grid' }, s.photos.slice(0, this.limit).map(p => {
         const size = shown.get(p.id), url = thumbUrl(p);
         return h('button', { id: `ph-${p.id}`, className: 'ph' + (p === sel ? ' sel' : ''), title: p.name, 'aria-pressed': String(size !== undefined), 'aria-label': p.name, onclick: () => {

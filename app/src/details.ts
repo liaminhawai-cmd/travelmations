@@ -8,10 +8,10 @@ import type { Photo } from './types';
 import { km } from './geo';
 
 let uid = 0;
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const TIMES: [string, string][] = [['', 'Any time'], ['8', 'Morning'], ['12', 'Midday'], ['15', 'Afternoon'], ['19', 'Evening'], ['22', 'Night']];
 
-function placeField(onPick: () => void) {
+export function placeField(onPick: () => void) {
   let picked: Answer['place'], touched = true;
   const id = 'where' + ++uid;
   const country = h('select', { id: id + 'c', onchange: () => { input.value = ''; picked = undefined; usual(); onPick(); } }, h('option', { value: '' }, 'Any country'), countries().map(c => h('option', { value: c.cc }, c.name)));

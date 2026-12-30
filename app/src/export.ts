@@ -135,7 +135,7 @@ export async function makePage(trip: Trip, o: Look, progress: Progress, signal: 
     title: trip.title, speed: o.speed, plain: o.plain, files,
     songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), music: o.music && { ...o.music, offset: 0 },
     // Two decimals is about a kilometre: enough for a globe, not enough to find a front door.
-    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length),
+    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, home: s.home, shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length || s.home),
   };
   const script = await text('./assets/viewer.js'), esc = trip.title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">

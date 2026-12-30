@@ -11,7 +11,7 @@ import { loadPlaces, nameFor } from './places';
 import { Player } from './player';
 import { drawRoute } from './route';
 import { loadWorld } from './geography';
-import { MODES } from './transport';
+import { MODES, vehicleIcon } from './transport';
 import { PLACES, samplePhotos } from './sample';
 import { buildTimeline, findPhoto, segAt, settled, type Music, type Timeline } from './timeline';
 import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
@@ -163,9 +163,10 @@ async function add(found: Found[]) {
     if (got.movies) notes.push(`${plural(got.movies, 'video')} skipped.`);
     if (got.raw) notes.push(`${plural(got.raw, 'raw file')} skipped.`);
     if (broken.length) notes.push(`${broken.length} could not be opened.`);
-    toast(notes.join(' '));
-
     view('play'); rebuild();
+    const lived = [...new Set(trip.homes.filter(h => !h.none).map(h => h.name))];
+    if (!edits.homes && lived.length) notes.push(`Guessing you live${lived.length > 1 ? 'd' : ''} in ${lived.join(', then ')}. Change that under Route.`);
+    toast(notes.join(' '), 9000);
     if (openMissing().length) fixMissing(() => begin()); else begin();
 
     // The rest carry on behind the animation.
@@ -324,7 +325,7 @@ function drawTrack() {
     if (s.kind === 'fly') { const e = h('div', { className: 'seg fly' }); e.style.left = pc(s.t0); e.style.width = pc(s.dur); return [e]; }
     if (s.kind !== 'stop') return [];
     const stop = trip.stops[s.stop], n = Math.max(1, Math.min(stop.shown.length, Math.round(((s.dur / dur) * $('track').clientWidth) / 42)));
-    const e = h('div', { className: 'seg stop' }, Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })));
+    const e = h('div', { className: 'seg stop' }, stop.shown.length ? Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })) : [vehicleIcon('home', 26)]);
     e.style.left = pc(s.t0); e.style.width = pc(s.dur);
     const name = h('div', { className: 'name' }, stop.name);
     name.dataset.stop = String(s.stop);

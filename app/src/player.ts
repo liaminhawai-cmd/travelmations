@@ -5,7 +5,7 @@ import { cameraAt, flight, layout, project, stopZooms, type Layout } from './cam
 import { collage, type Rect } from './collage';
 import { Earth, type Camera } from './earth';
 import { countriesOf, findCountry, loadWorld, type Country, type Shape } from './geography';
-import { MODES, drawVehicle, turns } from './transport';
+import { MODES, drawHouse, drawVehicle, turns } from './transport';
 import { EARTH_KM, angle, clamp } from './geo';
 import type { Soundtrack } from './soundtrack';
 import { WEIGHT, segAt, type Seg, type Spread, type Timeline } from './timeline';
@@ -317,8 +317,9 @@ export class Player {
         x.beginPath(); x.arc(p.x, p.y, been ? 3.5 : 3, 0, 7); x.fillStyle = been ? RED : '#fff'; x.fill();
         if (been) { x.lineWidth = 1.5; x.strokeStyle = '#fff'; x.stroke(); }
       }
-      if (!been || used.some(u => Math.hypot(u.x - p.x, u.y - p.y) < size * 0.95)) continue;
+      if (!been || (!s.home && !s.shown.length) || used.some(u => Math.hypot(u.x - p.x, u.y - p.y) < size * 0.95)) continue;
       used.push(p);
+      if (s.home) { x.save(); x.translate(p.x, p.y - 20); x.scale(size / 54, size / 54); drawHouse(x); x.restore(); continue; }
       const best = s.shown.reduce((a, b) => (b.size > a.size ? b : a)).photo, im = this.load(this.small, best, best.thumb);
       const top = p.y - size - 12;
       x.strokeStyle = '#fff'; x.lineWidth = 2; x.beginPath(); x.moveTo(p.x, p.y - 4); x.lineTo(p.x, top + size); x.stroke();
@@ -402,10 +403,10 @@ export class Player {
 
   private words(a: number, end: boolean) {
     if (a <= 0) return;
-    const x = this.x, s = this.stops, H = this.h - this.bottom;
+    const x = this.x, s = this.stops, H = this.h - this.bottom, stopsAway = s.filter(o => !o.home).length || s.length;
     const dist = s.slice(1).reduce((t, b, i) => t + angle(s[i].lat, s[i].lon, b.lat, b.lon), 0) * EARTH_KM;
     const count = s.reduce((t, b) => t + b.photos.length, 0), many = (n: number, w: string) => `${n.toLocaleString('en-AU')} ${w}${n === 1 ? '' : 's'}`;
-    const sub = end ? `${many(s.length, 'stop')}, ${Math.round(dist).toLocaleString('en-AU')} km` : `${many(count, 'photo')}, ${many(s.length, 'stop')}`;
+    const sub = end ? `${many(stopsAway, 'stop')}, ${Math.round(dist).toLocaleString('en-AU')} km` : `${many(count, 'photo')}, ${many(stopsAway, 'stop')}`;
     x.save();
     x.globalAlpha = a; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.fillStyle = '#fff';
     x.shadowColor = 'rgba(3,12,28,.85)'; x.shadowBlur = 26 * this.dpr;

@@ -33,6 +33,18 @@ export interface Photo {
 /** 1 small, 2 medium, 3 large, 4 a page to itself. */
 export type Size = 1 | 2 | 3 | 4;
 
+/** Where you lived from a date until the next one in the list. */
+export interface Home {
+  /** Null for as far back as the photos go. */
+  from: number | null;
+  lat: number;
+  lon: number;
+  name: string;
+  country: string;
+  /** Travelling, with nowhere to go back to. */
+  none?: boolean;
+}
+
 /** Everything the user changed, kept apart from the photos so it can be undone or reset. */
 export interface Edits {
   title?: string;
@@ -44,6 +56,8 @@ export interface Edits {
   /** How closely photos follow the music, 0 to 1. */
   sync?: number;
   volume?: number;
+  /** Where home was. Unset means work it out, empty means there was none. */
+  homes?: Home[];
   /** Km within which photos are one stop, if not automatic. */
   reach?: number;
   /** Transport to the stop holding this photo. */
@@ -62,6 +76,10 @@ export interface Visit {
   lon: number;
   /** Photos counted after collapsing bursts. */
   density: number;
+  /** Set for a stay at home, which may have no photos at all. */
+  home?: boolean;
+  key?: string;
+  place?: { name: string; country: string };
 }
 
 export interface Stop extends Visit {

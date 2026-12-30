@@ -139,6 +139,17 @@ dialog header h2 { flex: 1; }
 .link > div { padding: 12px 0 16px; display: grid; gap: 8px; justify-items: start; }
 .link .note { margin: 0; }
 .wire { justify-self: center; border-left: 5px solid; min-height: 100%; }
+.homes { display: grid; gap: 10px; padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid #c9d4e0; }
+.homes h3, .homes .note { margin: 0; }
+.lived { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lived div { flex: 1 1 130px; }
+.lived b { display: block; font-size: 18px; line-height: 1.2; }
+.lived span { font-size: 15px; color: var(--soft); }
+.homeform { display: grid; gap: 10px; }
+.tick { display: flex; gap: 8px; align-items: center; }
+.tick input { width: 20px; height: 20px; }
+.homes .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.seg.stop canvas { margin: auto; }
 .modes { display: flex; flex-wrap: wrap; gap: 6px; }
 .modes button { width: 46px; height: 46px; padding: 0; display: grid; place-items: center; background: #dfe7ef; border-color: transparent; }
 .modes button[aria-pressed=true] { background: #fff; box-shadow: 0 0 0 3px var(--ink); }

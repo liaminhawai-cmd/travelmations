@@ -8,6 +8,7 @@ Everything runs in the browser. Photos are never uploaded, the globe imagery shi
 
 - **Where and when** come from each photo's metadata, then from Google Takeout `.json` files, then from dates in file names. A photo with a time but no place borrows the place of one taken within two hours, or of the photos either side of it if those two agree. Anything still missing is asked about, in batches, and rough answers ("June 2019", "Japan") are fine.
 - **Stops** are stays in one area, ranked by number of photos with bursts counted once. Up to 16 by default, adjustable in the editor.
+- **Home** is the town that keeps turning up month after month, so trips start and end there even if nothing was photographed in between. Moves are detected, and the Route view sets where home was and when.
 - **Transport** is a plane between countries, over 600 km, or when the photos are too close in time to have driven; otherwise a car, or a ferry for a short hop over water. The Route view changes any of them, removes lines, and groups nearby stops into one.
 - **Photos** at each stop are spread across the stay, taking the sharpest of each stretch and skipping near-duplicates.
 

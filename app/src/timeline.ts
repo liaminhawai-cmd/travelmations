@@ -50,7 +50,8 @@ export const spreadTime = (n: number) => SETTLE + STAGGER * (n - 1) + 1.9 + 0.38
 
 const flyTime = (a: Stop, b: Stop) => {
   const d = angle(a.lat, a.lon, b.lat, b.lon) * EARTH_KM;
-  return b.by === 'none' ? 1.4 : !b.by || b.by === 'plane' ? clamp(2 + d / 2800, 2.1, 5.6) : clamp(2 + d / 260, 2, 4.8);
+  const back = b.home ? 0.75 : 1;
+  return b.by === 'none' ? 1.4 : back * (!b.by || b.by === 'plane' ? clamp(2 + d / 2800, 2.1, 5.6) : clamp(2 + d / 260, 2, 4.8));
 };
 
 export function buildTimeline(stops: Stop[], music?: Music): Timeline {
@@ -68,7 +69,7 @@ export function buildTimeline(stops: Stop[], music?: Music): Timeline {
       u += s.dur;
       return s;
     });
-    add({ kind: 'stop', t0: t, dur: u - t + 0.15, stop: i, spreads });
+    add({ kind: 'stop', t0: t, dur: u - t + (spreads.length ? 0.15 : 1.2), stop: i, spreads });
   });
   add({ kind: 'outro', t0: t, dur: 5 });
   return { segs, dur: t, beats: [], sync: 0 };
@@ -142,6 +143,7 @@ function onTheBeat(stops: Stop[], music: Music): Timeline {
       spreads.push({ t0, dur: off + leave - t0, items, enter: hits.map(h => h - settle * LANDS - t0), settle, leave });
       u = off + leave;
     }
+    if (!spreads.length) u = beats[pick(t + 1.8 * pace, t + 0.9, true)].t - 0.1;
     until(u + 0.1, { kind: 'stop', stop: i, spreads });
   });
   until(beats[pick(t + 5, t + 4, true)].t, { kind: 'outro' });
