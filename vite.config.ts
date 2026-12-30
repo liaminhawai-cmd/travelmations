@@ -21,8 +21,8 @@ export default defineConfig(({ command, mode }) => ({
     configureServer(server) {
       server.middlewares.use('/earth', (req, res, next) => {
         const file = `${root}earth/${(req.url ?? '').slice(1)}`;
-        if (!/^\/[\w-]+\.jpg$/.test(req.url ?? '') || !existsSync(file)) return next();
-        res.setHeader('Content-Type', 'image/jpeg');
+        if (!/^\/[\w-]+\.(jpg|bin)$/.test(req.url ?? '') || !existsSync(file)) return next();
+        res.setHeader('Content-Type', file.endsWith('.jpg') ? 'image/jpeg' : 'application/octet-stream');
         createReadStream(file).pipe(res);
       });
     },

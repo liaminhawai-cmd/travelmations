@@ -3,6 +3,7 @@ import { h, plural } from './dom';
 import { km } from './geo';
 import { sortHomes } from './home';
 import { thumbUrl } from './images';
+import { lineKm } from './network';
 import { MODES, vehicleIcon } from './transport';
 import { leaveOut, type Trip } from './trip';
 import type { Edits, Home, Mode, Stop } from './types';
@@ -64,11 +65,11 @@ export function drawRoute(dialog: HTMLDialogElement, host: RouteHost) {
       joined.length ? h('button', { id: `ro-split${i}`, onclick: () => redo(e => { for (const p of joined) delete e.joins![p.id]; }) }, 'Split up') : null,
       h('button', { id: `ro-drop${i}`, 'aria-label': `Remove ${s.name}`, disabled: stops.length < 2, onclick: () => redo(e => leaveOut(e, s)) }, 'Remove'));
     if (!i) return [place];
-    const from = stops[i - 1], d = km(from, s), gap = ((s.photos[0]?.t ?? NaN) - (from.photos.at(-1)?.t ?? NaN)) / 3600_000;
+    const from = stops[i - 1], d = s.path ? lineKm(s.path) : km(from, s), gap = ((s.photos[0]?.t ?? NaN) - (from.photos.at(-1)?.t ?? NaN)) / 3600_000;
     const time = !(gap >= 0) ? '' : gap < 48 ? `, ${plural(Math.max(1, Math.round(gap)), 'hour')} between photos` : `, ${plural(Math.round(gap / 24), 'day')} between photos`;
     const line = h('i', { className: 'wire' }); line.style.borderColor = s.by === 'none' ? '#b6c2d0' : s.by === 'walk' ? '#8b9bb0' : MODES[s.by].colour; line.style.borderLeftStyle = s.by === 'none' ? 'dotted' : MODES[s.by].dash ? 'dashed' : 'solid';
     return [h('li', { className: 'link' }, line, h('div', {},
-      h('p', { className: 'note' }, h('b', {}, MODES[s.by].label), `${s.guessed ? ' (a guess)' : ''}, ${Math.round(d).toLocaleString('en-AU')} km${time}`),
+      h('p', { className: 'note' }, h('b', {}, MODES[s.by].label), `${s.guessed ? ' (a guess)' : ''}, ${Math.round(d).toLocaleString('en-AU')} km${s.path ? { train: ' by rail', ferry: ' by sea and road' }[s.by as string] ?? ' by road' : s.pathless ? ` in a straight line, as no ${{ train: 'railway', ferry: 'ferry' }[s.by as string] ?? 'road'} was found` : ''}${time}`),
       h('div', { className: 'modes', role: 'group', 'aria-label': `How you got to ${s.name}` },
         (Object.keys(MODES) as Mode[]).map(m => h('button', { id: `ro-${i}-${m}`, title: MODES[m].label, 'aria-label': MODES[m].label, 'aria-pressed': String(m === s.by), onclick: () => redo(e => { set((e.legs ??= {}), s, m); }) }, vehicleIcon(m)))),
       h('button', { id: `ro-join${i}`, className: 'join', onclick: () => redo(e => { (e.joins ??= {})[s.key] = from.key; if (e.legs) set(e.legs, s, undefined); }) }, `Group with ${from.name}`))), place];
@@ -77,7 +78,7 @@ export function drawRoute(dialog: HTMLDialogElement, host: RouteHost) {
     h('header', {}, h('h2', { id: 'route-title' }, 'Route'), h('button', { type: 'button', id: 'ro-undo', disabled: !host.canUndo(), onclick: () => { host.undo(); drawRoute(dialog, host); } }, 'Undo'), h('button', { type: 'button', id: 'ro-done', className: 'main', onclick: () => { changing = null; host.close(); } }, 'Done')),
     homeSection(host.trip(), e, redo, () => drawRoute(dialog, host)),
     h('label', { htmlFor: 'ro-within' }, 'Treat everything this close as one stop', within),
-    h('p', { className: 'note' }, 'Lines run straight between places rather than along the actual roads or tracks.'),
+    h('p', { className: 'note' }, 'Cars, buses, trains and ferries follow real roads, railways and ferry lines. The way is the likeliest one, not a record of the one you took.'),
     h('ol', { className: 'route' }, rows)));
   dialog.querySelectorAll('button:not([type])').forEach(b => b.setAttribute('type', 'button'));
   dialog.querySelectorAll<HTMLButtonElement>('.route button, .homes button').forEach(b => { b.type = 'button'; });

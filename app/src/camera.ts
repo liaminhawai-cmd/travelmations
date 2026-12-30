@@ -24,11 +24,11 @@ const ramp = (x: number, a: number, b: number) => easeCubicInOut(clamp((x - a) /
 export function stopZooms(stops: Stop[]) {
   return stops.map((s, i) => {
     const near = [stops[i - 1], stops[i + 1]].filter(Boolean).map(o => angle(s.lat, s.lon, o.lat, o.lon));
-    return clamp(0.6 / Math.max(0.01, Math.min(...near, 1)), 2.2, 14);
+    return clamp(0.6 / Math.max(0.01, Math.min(...near, 1)), 2.2, 24);
   });
 }
 
-export function cameraAt(stops: Stop[], zooms: number[], tl: Timeline, t: number, L: Layout): Camera {
+export function cameraAt(stops: Stop[], zooms: number[], tl: Timeline, t: number, L: Layout, follow?: (leg: number, u: number) => { lat: number; lon: number } | null): Camera {
   const seg = segAt(tl, t), k = clamp((t - seg.t0) / seg.dur, 0, 1);
   const all = centre(stops), span = Math.max(...stops.map(s => angle(all.lat, all.lon, s.lat, s.lon)));
   const wideZoom = clamp(0.92 / Math.sin(Math.min(Math.PI / 2, span * 1.15 + 0.12)), 1, 4);
@@ -46,10 +46,11 @@ export function cameraAt(stops: Stop[], zooms: number[], tl: Timeline, t: number
   }
   if (seg.kind === 'fly') {
     const a = stops[seg.from], b = stops[seg.to], d = angle(a.lat, a.lon, b.lat, b.lon);
-    const p = geoInterpolate([a.lon, a.lat], [b.lon, b.lat])(flight(k));
+    const way = follow?.(seg.from, flight(k)), p = way ? [way.lon, way.lat] : geoInterpolate([a.lon, a.lat], [b.lon, b.lat])(flight(k));
     const z = Math.log(lerp(zooms[seg.from], zooms[seg.to], k));
-    const top = Math.min(z, Math.log(clamp(1.5 / d, 1, 14)));
-    return make(p[1], p[0], Math.exp(lerp(z, top, Math.sin(Math.PI * k) ** 1.3)), 1 - ramp(k, 0, 0.35) + ramp(k, 0.65, 1));
+    // Planes pull back to take in the arc. On the ground, move in until the road fills the view.
+    const top = way ? Math.log(clamp(2.1 / d, 1.6, 40)) : Math.min(z, Math.log(clamp(1.5 / d, 1, 14)));
+    return make(p[1], p[0], Math.exp(lerp(z, top, Math.sin(Math.PI * k) ** (way ? 0.7 : 1.3))), 1 - ramp(k, 0, 0.35) + ramp(k, 0.65, 1));
   }
   const s = stops.at(-1)!, e = ramp(k, 0, 0.55);
   const p = geoInterpolate([s.lon, s.lat], [all.lon, all.lat])(e);

@@ -91,4 +91,8 @@ export interface Stop extends Visit {
   /** How you got here from the stop before, and whether that is only a guess. */
   by: Mode;
   guessed: boolean;
+  /** The road, railway or ferry line followed to get here, as longitude and latitude. */
+  path?: [number, number][];
+  /** Looked for one and there was none. */
+  pathless?: boolean;
 }

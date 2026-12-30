@@ -5,6 +5,7 @@ import { cameraAt, flight, layout, project, stopZooms, type Layout } from './cam
 import { collage, type Rect } from './collage';
 import { Earth, type Camera } from './earth';
 import { countriesOf, findCountry, loadWorld, type Country, type Shape } from './geography';
+import { evenly, lineKm } from './network';
 import { MODES, drawHouse, drawVehicle, turns } from './transport';
 import { EARTH_KM, angle, clamp } from './geo';
 import type { Soundtrack } from './soundtrack';
@@ -16,6 +17,7 @@ const FONT = '"Overpass Variable", "Overpass", system-ui, sans-serif';
 
 interface Leg { by: Mode; pts: { lat: number; lon: number; h: number }[] }
 function leg(a: Stop, b: Stop): Leg {
+  if (b.path && b.path.length > 2) return { by: b.by, pts: evenly(b.path, Math.round(clamp(lineKm(b.path) / 1.5, 120, 900))).map(p => ({ ...p, h: 0 })) };
   const at = geoInterpolate([a.lon, a.lat], [b.lon, b.lat]), d = angle(a.lat, a.lon, b.lat, b.lon), by = b.by ?? 'plane', top = by === 'plane' ? Math.min(0.13, d * 0.16) : 0, n = 72;
   return { by, pts: Array.from({ length: n + 1 }, (_, i) => { const p = at(i / n); return { lon: p[0], lat: p[1], h: Math.sin((Math.PI * i) / n) * top }; }) };
 }
@@ -90,6 +92,18 @@ export class Player {
     this.time = Math.min(this.time, tl.dur);
     this.draw();
   }
+  /** Roads and rails arrive a moment after the trip does. */
+  reroute() { this.legs = this.stops.slice(1).map((s, i) => leg(this.stops[i], s)); this.draw(); }
+  /** Where the camera looks on a leg that follows a road: the vehicle, with the bends averaged out. */
+  private follow = (i: number, u: number) => {
+    const l = this.legs[i];
+    if (!l || !this.stops[i + 1]?.path) return null;
+    const n = l.pts.length - 1, half = 0.09 * Math.sin(Math.PI * clamp(u, 0, 1));
+    let lat = 0, lon = 0;
+    const base = l.pts[Math.round(clamp(u, 0, 1) * n)].lon;
+    for (let j = -6; j <= 6; j++) { const f = clamp(u + (j / 6) * half, 0, 1) * n, k = Math.min(n - 1, Math.floor(f)), a = l.pts[k], b = l.pts[k + 1], g = f - k; lat += a.lat + (b.lat - a.lat) * g; lon += (((a.lon - base + 540) % 360) - 180) + (((b.lon - a.lon + 540) % 360) - 180) * g; }
+    return { lat: lat / 13, lon: base + lon / 13 };
+  };
   private locate() { this.visits = this.near.length ? this.stops.map(s => findCountry(this.near, s.lon, s.lat)) : []; }
   /** 1 on the beat, falling away before the next. */
   private pulse() {
@@ -163,11 +177,11 @@ export class Player {
 
   private camera(): Camera {
     if (this.mode === 'landing') {
-      const n = this.legs.length, u = (this.time / this.tl.dur) * n, i = Math.min(n - 1, Math.floor(u)), p = this.legs[i].pts[Math.round((u - i) * 72)];
+      const n = this.legs.length, u = (this.time / this.tl.dur) * n, i = Math.min(n - 1, Math.floor(u)), p = this.legs[i].pts[Math.round((u - i) * (this.legs[i].pts.length - 1))];
       const L = this.L;
       return { lat: clamp(p.lat * 0.7 - 31, -60, 30), lon: p.lon - 6, R: Math.min(Math.max(L.w * 0.42, L.h * 0.42), L.h * 0.62), cx: L.w / 2, cy: L.h * 0.54 };
     }
-    const c = cameraAt(this.stops, this.zooms, this.tl, this.time, this.L);
+    const c = cameraAt(this.stops, this.zooms, this.tl, this.time, this.L, this.follow);
     return { ...c, lat: clamp(c.lat + this.look.lat, -85, 85), lon: c.lon + this.look.lon, R: Math.max(this.L.R * 0.6, c.R * this.look.z) };
   }
 
@@ -295,7 +309,7 @@ export class Player {
       const f = clamp(u, 0, 1) * n, i = Math.min(n - 1, Math.floor(f)), a = l.pts[i], b = l.pts[i + 1];
       return { lat: a.lat + (b.lat - a.lat) * (f - i), lon: a.lon + (((b.lon - a.lon + 540) % 360) - 180) * (f - i), h: a.h + (b.h - a.h) * (f - i) };
     };
-    const c = at(k), p0 = at(k - 0.012), p1 = at(k + 0.012);
+    const c = at(k), d = n > 72 ? 0.006 : 0.012, p0 = at(k - d), p1 = at(k + d);
     const q = project(cam, c.lat, c.lon, c.h), a = project(cam, p0.lat, p0.lon, p0.h), b = project(cam, p1.lat, p1.lon, p1.h), s = project(cam, c.lat, c.lon);
     if (!q.seen) return;
     const fly = l.by === 'plane', turn = turns(l.by) ? Math.atan2(b.x - a.x, a.y - b.y) : 0, away = Math.sin(Math.PI * clamp(k, 0, 1)) ** 0.5;
@@ -404,7 +418,7 @@ export class Player {
   private words(a: number, end: boolean) {
     if (a <= 0) return;
     const x = this.x, s = this.stops, H = this.h - this.bottom, stopsAway = s.filter(o => !o.home).length || s.length;
-    const dist = s.slice(1).reduce((t, b, i) => t + angle(s[i].lat, s[i].lon, b.lat, b.lon), 0) * EARTH_KM;
+    const dist = s.slice(1).reduce((t, b, i) => t + (b.path ? lineKm(b.path) : angle(s[i].lat, s[i].lon, b.lat, b.lon) * EARTH_KM), 0);
     const count = s.reduce((t, b) => t + b.photos.length, 0), many = (n: number, w: string) => `${n.toLocaleString('en-AU')} ${w}${n === 1 ? '' : 's'}`;
     const sub = end ? `${many(stopsAway, 'stop')}, ${Math.round(dist).toLocaleString('en-AU')} km` : `${many(count, 'photo')}, ${many(stopsAway, 'stop')}`;
     x.save();

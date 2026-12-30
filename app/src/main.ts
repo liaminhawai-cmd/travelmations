@@ -10,6 +10,7 @@ import { groupMissing, type Group } from './missing';
 import { loadPlaces, nameFor } from './places';
 import { Player } from './player';
 import { drawRoute } from './route';
+import { plot } from './plot';
 import { loadWorld } from './geography';
 import { MODES, vehicleIcon } from './transport';
 import { PLACES, samplePhotos } from './sample';
@@ -73,6 +74,7 @@ function samePlace(a: Timeline, b: Timeline, t: number) {
   return a.segs.length === b.segs.length && s && to ? to.t0 + Math.min(1, (t - s.t0) / s.dur) * to.dur : Math.min(t, b.dur);
 }
 
+let routing: Promise<void> | null = null;
 function rebuild() {
   const seg = player.mode === 'trip' && player.tl.dur ? segAt(player.tl, player.time) : null;
   const anchor = player.selected ?? (seg?.kind === 'stop' ? seg.spreads.find(s => player.time < s.t0 + s.dur)?.items[0]?.photo.id : undefined);
@@ -80,6 +82,9 @@ function rebuild() {
   trip = buildTrip(photos, edits, lap);
   player.speed = edits.speed ?? 1; sound.volume = edits.volume ?? 0.8; ($('speed') as HTMLSelectElement).value = String(player.speed);
   sharpen();
+  const now = trip;
+  routing = plot(trip.stops);
+  routing?.then(() => { if (trip !== now) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(); });
   const old = player.tl, tl = buildTimeline(trip.stops, cut());
   player.mode = 'trip';
   player.set(trip.stops, tl, trip.title);
@@ -451,9 +456,11 @@ $('play').onclick = () => { player.toggle(); tools(); };
 $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
-$('export').onclick = () => { player.pause(); music(false); askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, songs, music: cut(0) }); };
+$('export').onclick = async () => { player.pause(); music(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, songs, music: cut(0) }); };
 $('speed').onchange = () => { const v = +($('speed') as HTMLSelectElement).value; edits.speed = v === 1 ? undefined : v; player.speed = v; save(); if (songs.length) rebuild(); };
-$('way').onclick = () => { const going = player.playing; music(false); editing(false); player.pause(); tools(); drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (going) player.play(); tools(); } }); };
+let going = false;
+$('way').onclick = () => { going = player.playing; music(false); editing(false); player.pause(); tools(); showRoute(); };
+function showRoute() { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (going) player.play(); tools(); } }); }
 $('tunes').onclick = () => music(!!$('music').hidden);
 
 let depth = 0;

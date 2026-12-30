@@ -51,7 +51,7 @@ export const spreadTime = (n: number) => SETTLE + STAGGER * (n - 1) + 1.9 + 0.38
 const flyTime = (a: Stop, b: Stop) => {
   const d = angle(a.lat, a.lon, b.lat, b.lon) * EARTH_KM;
   const back = b.home ? 0.75 : 1;
-  return b.by === 'none' ? 1.4 : back * (!b.by || b.by === 'plane' ? clamp(2 + d / 2800, 2.1, 5.6) : clamp(2 + d / 260, 2, 4.8));
+  return b.by === 'none' ? 1.4 : back * (!b.by || b.by === 'plane' ? clamp(2 + d / 2800, 2.1, 5.6) : clamp(2.6 + d / 220, 2.6, 7));
 };
 
 export function buildTimeline(stops: Stop[], music?: Music): Timeline {
