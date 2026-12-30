@@ -22,7 +22,7 @@
         <button id="pick-folder" class="main">Choose a folder</button>
         <button id="pick-files" class="main">Choose photos</button>
       </div>
-      <div class="row"><button id="resume" class="text" hidden></button><button id="life" class="text">Start without photos</button><button id="sample" class="text">Watch a sample trip</button></div>
+      <div class="row"><button id="resume" class="text" hidden></button><button id="life" class="text">Start without photos</button><button id="gather" class="text">Put several people together</button><button id="sample" class="text">Watch a sample trip</button></div>
     </div>
     <p class="foot">Your photos stay on this device. Nothing is uploaded.</p>
   </section>
@@ -36,6 +36,7 @@
   <section id="bar" aria-label="Playback">
     <div class="keys">
       <button id="leave"></button>
+      <span id="turns" role="group" aria-label="Who the camera follows" hidden></span>
       <button id="play" class="main"></button>
       <span id="now"></span>
       <button id="missing" class="warn" hidden></button>
@@ -43,6 +44,7 @@
       <button id="feel" aria-expanded="false" aria-controls="tune">Feel</button>
       <button id="simple" aria-pressed="false" title="Plain colours for countries and states instead of satellite ground">Simple map</button>
       <button id="unfold" aria-pressed="false" title="Lay the globe out flat after every ten years, and at the end">Unfold</button>
+      <button id="kinfolk">People</button>
       <button id="way">Timeline</button>
       <button id="tunes" aria-expanded="false" aria-controls="music">Music</button>
       <button id="full">Screensaver</button>
@@ -54,11 +56,14 @@
 </main>
 <aside id="panel" aria-label="Edit the trip" hidden></aside>
 <dialog id="fix" aria-labelledby="fix-title"></dialog>
+<dialog id="kin" aria-labelledby="kin-title"></dialog>
+<dialog id="face" aria-labelledby="face-title"></dialog>
 <dialog id="open" aria-labelledby="open-title"></dialog>
 <dialog id="route" aria-labelledby="route-title"></dialog>
 <dialog id="out" aria-labelledby="out-title"></dialog>
 <div id="toast" role="status" hidden></div>
 <input type="file" id="files" multiple hidden accept="image/*,.heic,.heif,.json">
+<input type="file" id="bring" multiple hidden accept=".html,.htm,.csv,text/html,text/csv">
 <input type="file" id="songs" multiple hidden accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg">
 <input type="file" id="folder" multiple hidden webkitdirectory>
 <script type="module" src="/src/main.ts"></script>

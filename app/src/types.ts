@@ -89,6 +89,8 @@ export interface Edits {
   quick?: boolean;
   /** How it moves, where that has been changed. */
   tune?: Tune;
+  /** Whose journey this is, for when it is put together with others. */
+  me?: { id: string; name?: string; born?: number; face?: string; lead?: boolean };
   /** Where home was. Unset means work it out, empty means there was none. */
   homes?: Home[];
   /** Km within which photos are one stop, if not automatic. */

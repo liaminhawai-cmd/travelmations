@@ -27,6 +27,11 @@ async function decode(file: File): Promise<ImageBitmap> {
   }
 }
 
+/** Any picture at all, for cropping a face from. */
+export const picture = (b: Blob, name: string) => decode(b instanceof File ? b : new File([b], name || 'picture.jpg', { type: b.type }));
+/** A small copy for lists and pins. */
+export async function small(b: Blob): Promise<Blob> { const bmp = await createImageBitmap(b), s = Math.min(1, THUMB / Math.min(bmp.width, bmp.height)), t = draw(bmp, bmp.width * s, bmp.height * s); bmp.close(); return jpeg(t.c, 0.75); }
+
 function draw(src: CanvasImageSource, w: number, h: number) {
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h));

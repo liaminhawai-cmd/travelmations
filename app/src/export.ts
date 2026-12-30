@@ -1,12 +1,13 @@
 import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec } from 'mediabunny';
 import { evenly } from './network';
 import type { Plan } from './beats';
+import { onward, pack, runs, titleOf, type Cast } from './people';
 import type { Song } from './music';
 import { SOUND_RATE, frameSize, plan, type Quality, type Shape } from './presets';
 import { tilesFor, Earth } from './earth';
 import { Player } from './player';
-import { buildTimeline, type Music, type Style } from './timeline';
-import type { Trip } from './trip';
+import { buildTimeline, type Music, type Style, type Timeline } from './timeline';
+
 import type { Photo } from './types';
 import type { Packed } from './viewer';
 
@@ -16,7 +17,7 @@ export interface Made { blob: Blob; name: string }
 const fileName = (title: string, ext: string) => (title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Trip') + '.' + ext;
 
 /** What to play and how to cut to it. */
-export interface Look extends Style { speed: number; plain: boolean; songs: Song[]; plan: Plan; music?: Music }
+export interface Look extends Style { /** Everyone on the map. */ everyone: Cast[]; speed: number; plain: boolean; songs: Song[]; plan: Plan; music?: Music }
 
 /** The playlist as one stretch of sound, going round to fill the time and fading out at the end. */
 async function mixdown(songs: Song[], { order, back }: Plan, seconds: number, fade: boolean): Promise<AudioBuffer> {
@@ -40,8 +41,20 @@ function slice(b: AudioBuffer, from: number, to: number) {
   return part;
 }
 
-export async function makeVideo(trip: Trip, o: Look & { quality: Quality; shape: Shape }, progress: Progress, signal: AbortSignal): Promise<Made> {
-  const tl = buildTimeline(trip.stops, o.music, o), seconds = tl.dur / o.speed, { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
+/** Every run in order, each cut to wherever the songs have got to by then. */
+export function schedule(o: Look) {
+  const leads = runs(o.everyone), list: { p: Cast; tl: Timeline; from: number }[] = [];
+  let at = 0;
+  for (const p of leads) { const tl = buildTimeline(p.stops, o.music && { ...o.music, offset: o.music.score ? onward(o.music.score, at) : at }, o); list.push({ p, tl, from: at }); at += tl.dur / o.speed; }
+  return { runs: list, seconds: at };
+}
+/** One person's journey keeps its own name. Together, they go by who is in it. */
+export function nameOf(everyone: Cast[]) {
+  const leads = runs(everyone), n = leads.map(p => p.name).filter(Boolean);
+  return leads.length > 1 && n.length ? (n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0]) : leads[0]?.title || 'Your trip';
+}
+export async function makeVideo(o: Look & { quality: Quality; shape: Shape }, progress: Progress, signal: AbortSignal): Promise<Made> {
+  const plot = schedule(o), { seconds } = plot, title = nameOf(o.everyone), { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
   if (typeof VideoEncoder === 'undefined') throw new Error('This browser cannot make videos. Use a current Chrome, Edge or Safari, or export a web page instead.');
   // H.264 plays on everything. At 4K the newer ones look far better for the same size.
   const mp4 = await getFirstEncodableVideoCodec(o.quality === 'uhd' ? ['hevc', 'avc'] : ['avc', 'hevc'], { width, height, bitrate });
@@ -56,7 +69,6 @@ export async function makeVideo(trip: Trip, o: Look & { quality: Quality; shape:
   const output = new Output({ format: mp4 ? new Mp4OutputFormat({ fastStart: 'in-memory' }) : new WebMOutputFormat(), target });
   try {
     player.plain = o.plain;
-    player.set(trip.stops, tl, trip.title);
     const source = new CanvasSource(canvas, { codec, bitrate, keyFrameInterval: 4 });
     output.addVideoTrack(source, { frameRate: FPS });
     let sound: { source: AudioBufferSource; buffer: AudioBuffer; at: number } | null = null;
@@ -69,17 +81,20 @@ export async function makeVideo(trip: Trip, o: Look & { quality: Quality; shape:
     await output.start();
     const frames = Math.floor(seconds * FPS);
     let rested = performance.now();
+    let turn = -1;
     for (let i = 0; i < frames; i++) {
+      const due = plot.runs.findLastIndex(r => r.from <= i / FPS), { p, tl, from } = plot.runs[due];
+      if (due !== turn) { turn = due; player.time = 0; player.set(p.stops, tl, titleOf(p, plot.runs.length > 1), o.everyone, o.everyone.indexOf(p)); }
       if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
       // Sound goes in a second at a time, just ahead of the picture.
       if (sound && i % FPS === 0 && sound.at < sound.buffer.length) { const to = sound.at + sound.buffer.sampleRate; await sound.source.add(slice(sound.buffer, sound.at, to)); sound.at = to; }
-      await player.still((i / FPS) * o.speed);
+      await player.still(Math.min(tl.dur, (i / FPS - from) * o.speed));
       await source.add(i / FPS, 1 / FPS);
       // Hand the page a moment now and then, or Cancel would never be heard.
       if (performance.now() - rested > 120) { progress((i + 1) / frames); await new Promise(ok => setTimeout(ok)); rested = performance.now(); }
     }
     await output.finalize();
-    return { blob: new Blob([target.buffer!], { type: mp4 ? 'video/mp4' : 'video/webm' }), name: fileName(trip.title, mp4 ? 'mp4' : 'webm') };
+    return { blob: new Blob([target.buffer!], { type: mp4 ? 'video/mp4' : 'video/webm' }), name: fileName(title, mp4 ? 'mp4' : 'webm') };
   } catch (e) {
     if (output.state !== 'finalized') await output.cancel().catch(() => {});
     throw e;
@@ -87,9 +102,9 @@ export async function makeVideo(trip: Trip, o: Look & { quality: Quality; shape:
 }
 
 const PAGE_MB = 20;
-export const shownCount = (trip: Trip) => trip.stops.reduce((n, s) => n + s.shown.length, 0);
+export const shownCount = (all: Cast[]) => runs(all).reduce((n, p) => n + p.stops.reduce((n, s) => n + s.shown.length, 0), 0);
 /** Room for the photos is shared out, so more photos means lighter ones, not a bigger page. */
-export const pageMb = (trip: Trip, songs: Song[]) => Math.min(PAGE_MB, shownCount(trip) * 0.16) + 5 + songs.reduce((n, s) => n + songBytes(s) * 1.34e-6, 0);
+export const pageMb = (all: Cast[], songs: Song[]) => Math.min(PAGE_MB, shownCount(all) * 0.16) + 5 + songs.reduce((n, s) => n + songBytes(s) * 1.34e-6, 0);
 /** Songs heavier than a decent MP3 are squeezed before going into a page. */
 const heavy = (s: Song) => s.blob.size / Math.max(1, s.duration) > 30_000;
 const songBytes = (s: Song) => (heavy(s) ? (s.duration * SOUND_RATE) / 8 : s.blob.size);
@@ -116,11 +131,12 @@ async function shrink(b: Blob, side: number, q: number): Promise<string> {
 }
 const text = async (url: string) => { const r = await fetch(url); if (!r.ok) throw new Error('Could not load ' + url); return r.text(); };
 
-export async function makePage(trip: Trip, o: Look, progress: Progress, signal: AbortSignal): Promise<Made> {
+export async function makePage(o: Look, progress: Progress, signal: AbortSignal): Promise<Made> {
+  const leads = runs(o.everyone), stops = leads.flatMap(p => p.stops), title = nameOf(o.everyone);
   const files: Packed['files'] = {}, names = new Map<Photo, string>();
-  const room = (PAGE_MB * 1e6) / Math.max(1, shownCount(trip));
+  const room = (PAGE_MB * 1e6) / Math.max(1, shownCount(o.everyone));
   const jobs: (() => Promise<void>)[] = [];
-  for (const s of trip.stops) for (const { photo } of s.shown) {
+  for (const s of stops) for (const { photo } of s.shown) {
     const name = 'p' + names.size;
     names.set(photo, name);
     jobs.push(async () => {
@@ -130,25 +146,24 @@ export async function makePage(trip: Trip, o: Look, progress: Progress, signal: 
   }
   if (!o.plain) {
     jobs.push(async () => { files['earth/world'] = await shrink(await Earth.source('world'), 4096, 0.72); });
-    for (const t of new Set(trip.stops.flatMap(s => [...tilesFor(s.lat, s.lon), ...(s.path ? evenly(s.path, 24).flatMap(p => tilesFor(p.lat, p.lon)) : [])]))) jobs.push(async () => { files['earth/' + t] = await shrink(await Earth.source(t), 512, 0.68); });
+    for (const t of new Set(stops.flatMap(s => [...tilesFor(s.lat, s.lon), ...(s.path ? evenly(s.path, 24).flatMap(p => tilesFor(p.lat, p.lon)) : [])]))) jobs.push(async () => { files['earth/' + t] = await shrink(await Earth.source(t), 512, 0.68); });
   }
   for (const [i, s] of o.songs.entries()) jobs.push(async () => { files['song' + i] = await dataUri(await squeeze(s)); });
   for (const [i, job] of jobs.entries()) { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); await job(); progress(i / jobs.length); }
   const areas: Packed['areas'] = {};
-  for (const s of trip.stops) for (const a of [s.within?.state, s.within?.town]) if (a) areas[a.id] = a.polys;
-  for (const s of trip.stops) for (const p of s.over ?? []) areas[p.area.id] = p.area.polys;
+  for (const s of stops) for (const a of [s.within?.state, s.within?.town]) if (a) areas[a.id] = a.polys;
+  for (const s of stops) for (const p of s.over ?? []) areas[p.area.id] = p.area.polys;
   const packed: Packed = {
     areas,
-    title: trip.title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, files,
+    title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, files,
     songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), plan: o.plan, music: o.music && { ...o.music, offset: 0 },
-    // Two decimals is about a kilometre: enough for a globe, not enough to find a front door.
-    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, note: s.note, home: s.home, lived: s.lived, state: s.within?.state?.id, town: s.within?.town?.id, over: s.over?.map(p => ({ id: p.area.id, town: p.town, at: +p.at.toFixed(3), lon: +p.lon.toFixed(2), lat: +p.lat.toFixed(2) })), stays: s.stays && ['1'], span: s.span?.map(t => Date.UTC(new Date(t).getUTCFullYear(), 6)) as [number, number], path: s.path?.map(([x, y], i, l) => (i && i < l.length - 1 ? [x, y] : [+x.toFixed(2), +y.toFixed(2)]) as [number, number]), shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length || s.home || s.stays),
+    people: o.everyone.map(p => pack(p, leads.includes(p) ? x => (files[names.get(x)!] ? names.get(x) : undefined) : null)),
   };
-  const script = await text('./assets/viewer.js'), esc = trip.title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+  const script = await text('./assets/viewer.js'), esc = title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;height:100%;background:#0a1a38;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}button{position:fixed;right:14px;top:14px;min-height:44px;padding:8px 16px;font:600 16px system-ui,sans-serif;background:#fff;color:#0b1c33;border:0;border-radius:6px;cursor:pointer;transition:opacity .4s}.quiet{cursor:none}.quiet #hint{opacity:0}#sound{top:auto;right:50%;bottom:32px;transform:translateX(50%);background:#d8321b;color:#fff}</style>
 <canvas aria-label="${esc}"></canvas><button id="hint">Full screen</button>${o.songs.length ? '<button id="sound">Play with music</button>' : ''}
 <script type="application/json" id="trip">${JSON.stringify(packed).replace(/</g, '\\u003c')}</script>
 <script>${script.replace(/<\/script/gi, '<\\/script')}</script></html>`;
-  return { blob: new Blob([html], { type: 'text/html' }), name: fileName(trip.title, 'html') };
+  return { blob: new Blob([html], { type: 'text/html' }), name: fileName(title, 'html') };
 }

@@ -33,6 +33,15 @@ Videos and raw camera files are skipped. HEIC works in every browser.
 
 Add songs with the Music button, or drop audio files on the page. The beat is found in the browser (spectral flux onsets, autocorrelated tempo, dynamic programming beat tracking), then the timeline is rebuilt so photos land on beats and places change on bars. One slider runs from off, through peaceful, to dynamic. Songs stay on the device, except inside files you export.
 
+## Several people
+
+The People button puts more than one journey on the same globe. Everyone moves by the same calendar as a small face, and the camera follows whoever is ticked. Tick several and each gets a run of their own, oldest first, with the others in the background.
+
+- **With photos:** each person makes their own on their own computer and exports the web page. That file is what gets added. A newer copy replaces the older one.
+- **Without photos:** relatives fill in the family sheet, a CSV with a row for each home or trip. One sheet can hold a whole family. Leaving dates are not needed, a year is enough for any date, and places that could be more than one town are checked when it is added.
+
+Nothing in an added file is run, only its data is read. Exports carry the names, faces, birth dates to the month, and moves of everyone on the map.
+
 ## Working on it
 
 ```bash

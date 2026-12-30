@@ -1,0 +1,82 @@
+import { clamp } from './geo';
+import type { Timeline } from './timeline';
+import type { Stop } from './types';
+
+/** The calendar as one person's run plays: pairs of seconds and dates, both only ever going up. */
+export type Clock = [t: number, date: number][];
+export function clockOf(stops: Stop[], tl: Timeline): Clock {
+  const out: Clock = [];
+  let last = -Infinity;
+  const add = (t: number, d?: number) => { if (d === undefined && last === -Infinity) return; last = Math.max(last, d ?? last); out.push([t, last]); };
+  for (const s of tl.segs) {
+    if (s.kind === 'intro') { add(s.t0, stops[0]?.span?.[0]); add(s.t0 + s.dur); }
+    else if (s.kind === 'stop') { add(s.t0, stops[s.stop].span?.[0]); add(s.t0 + s.dur, stops[s.stop].span?.[1]); }
+    else if (s.kind !== 'fly') { add(s.t0); add(s.t0 + s.dur); }
+  }
+  return out;
+}
+const mix = (c: Clock, x: number, a: 0 | 1) => {
+  const b = (1 - a) as 0 | 1;
+  if (!c.length) return 0;
+  let i = c.findIndex(k => k[a] >= x);
+  if (i < 0) return c.at(-1)![b];
+  if (!i || c[i][a] === c[i - 1][a]) return c[i][b];
+  return c[i - 1][b] + ((x - c[i - 1][a]) / (c[i][a] - c[i - 1][a])) * (c[i][b] - c[i - 1][b]);
+};
+export const dateAt = (c: Clock, t: number) => mix(c, t, 0);
+/** When a date comes up. Before it all began is -Infinity, after it ends is Infinity. */
+export const timeAt = (c: Clock, date: number) => (!c.length || date > c.at(-1)![1] ? Infinity : date < c[0][1] ? -Infinity : mix(c, date, 1));
+
+type At = { lat: number; lon: number };
+export interface Track { from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At }[] }
+const TRAVEL = 1.3, LEAST = 0.6;
+
+/**
+ * Where somebody in the background is all through another person's run. Each move takes about a second however long
+ * it really took, arriving on the right date. When years go by in a moment, only the last of a flurry is shown.
+ */
+export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, clock: Clock): Track | null {
+  const stops = p.stops.filter(s => s.span);
+  if (!stops.length || !clock.length) return null;
+  // Shown from birth only if it is known where they lived then, not at the first place they took a photo.
+  const from = timeAt(clock, Math.min((stops[0].lived && p.born) || Infinity, stops[0].span![0])), to = p.died === undefined ? Infinity : timeAt(clock, p.died);
+  if (from === Infinity || to === -Infinity) return null;
+  let start: At = stops[0], latest = -Infinity;
+  const moves: Track['moves'] = [];
+  for (const s of stops.slice(1)) {
+    latest = Math.max(latest, s.span![0]);
+    const t1 = timeAt(clock, latest), last = moves.at(-1);
+    if (t1 === Infinity || t1 > to) break;
+    if (t1 <= Math.max(0, from)) { start = s; continue; }
+    const at = last?.b ?? start;
+    if (Math.abs(at.lat - s.lat) < 0.005 && Math.abs(at.lon - s.lon) < 0.005) continue;
+    if (last && t1 < last.t1 + LEAST) { last.b = s; continue; }
+    moves.push({ t0: Math.max(last?.t1 ?? Math.max(0, from), t1 - TRAVEL), t1: Math.max(t1, Math.max(0, from) + 0.3), a: at, b: s });
+  }
+  return { from, to, start, moves };
+}
+/** Where they are, how far through a move, and how much they are here at all: they come and go gently. */
+export function whereAt(k: Track, t: number): { a: At; b: At; u: number; here: number; since: number } {
+  const here = clamp((t - k.from) / 0.5, 0, 1) * clamp((k.to - t) / 1 + 1, 0, 1);
+  let m: Track['moves'][0] | undefined;
+  for (const x of k.moves) { if (x.t0 > t) break; m = x; }
+  return m ? { a: m.a, b: m.b, u: clamp((t - m.t0) / Math.max(0.01, m.t1 - m.t0), 0, 1), here, since: t - m.t1 } : { a: k.start, b: k.start, u: 1, here, since: Infinity };
+}
+
+export interface Bubble { x: number; y: number; r: number; /** Stays where it is. */ fixed?: boolean }
+/** Shuffles faces apart so none hides another, keeping each near its place and above it. Smooth, so nothing jumps. */
+export function spread(b: Bubble[]): Bubble[] {
+  const out = b.map((p, i) => (p.fixed ? { ...p } : { ...p, x: p.x + Math.cos(i * 2.4) * 1.5, y: p.y - Math.abs(Math.sin(i * 2.4)) * 1.5 }));
+  for (let n = 0; n < 48; n++) {
+    out.forEach((p, i) => { if (!p.fixed) { p.x += (b[i].x - p.x) * 0.03; p.y += (b[i].y - p.y) * 0.03; } });
+    for (let i = 0; i < out.length; i++) for (let j = i + 1; j < out.length; j++) {
+      const p = out[i], q = out[j], dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy) || 0.01, over = (p.r + q.r) * 0.97 - d;
+      if (over <= 0 || (p.fixed && q.fixed)) continue;
+      const k = over / d / (p.fixed || q.fixed ? 1 : 2);
+      if (!p.fixed) { p.x -= dx * k; p.y -= dy * k; }
+      if (!q.fixed) { q.x += dx * k; q.y += dy * k; }
+    }
+    out.forEach((p, i) => { if (!p.fixed) p.y = Math.min(p.y, b[i].y); });
+  }
+  return out;
+}

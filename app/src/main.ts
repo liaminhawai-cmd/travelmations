@@ -4,12 +4,14 @@ import { $, h, plural } from './dom';
 import { askDetails } from './details';
 import { Editor, SIZES } from './editor';
 import { fromDrop, fromInput, readPhotos, type Found } from './importer';
-import { LANES, LITE_ABOVE, each, forgetUrls, process, thumbUrl, upgrade } from './images';
+import { LANES, LITE_ABOVE, small, each, forgetUrls, process, thumbUrl, upgrade } from './images';
 import { askExport } from './exporter';
 import { groupMissing, type Group } from './missing';
 import { loadPlaces, nameFor } from './places';
 import { Player } from './player';
 import { hasLife, known } from './life';
+import { newId } from './home';
+import { clockOf, dateAt, timeAt } from './crowd';
 import { drawRoute } from './route';
 import { plot } from './plot';
 import { askName, isName } from './unlock';
@@ -20,6 +22,10 @@ import { buildTimeline, findPhoto, segAt, settled, type Music, type Timeline } f
 import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
 import { AUDIO, DEFAULT_SYNC, drawMusic, planOf, readSong, scoreOf, type Song } from './music';
 import { NORMAL, drawTune, type Tune } from './tune';
+import { askPlaces, drawCast, faceEl } from './cast';
+import { COLOURS } from './faces';
+import { peopleFrom, askAs, placesIn, readSheet, type Row, type Spot } from './family';
+import { cast, onward, runs, titleOf, unpack, type Cast, type Person } from './people';
 import { Soundtrack } from './soundtrack';
 import * as store from './store';
 import type { Edits, Photo, Size, Stop } from './types';
@@ -28,6 +34,19 @@ const fresh = (): Edits => ({ pick: {}, size: {}, stops: {} });
 let photos: Photo[] = [], edits = fresh(), trip: Trip = buildTrip([], edits);
 let isSample = false, busy = false, lap = 0, skipped = new Set<string>();
 const undos: (() => void)[] = [];
+/** Everyone else on the map, and whose run is showing. */
+let people: Person[] = [], following = '';
+const ME = () => edits.me?.id ?? 'me';
+/** You as well, if there is anything of yours to show. */
+function everyone(): Cast[] {
+  const { me } = edits, mine: Cast = { id: ME(), name: me?.name ?? '', face: me?.face, born: edits.born ?? me?.born, lead: me?.lead !== false, stops: trip.stops, title: trip.title };
+  return [...(trip.stops.length ? [mine] : []), ...people.map(cast)];
+}
+let turns: Cast[] = [];
+/** The run on screen: yours, unless the camera is following somebody else. */
+const now = () => turns.find(p => p.id === following) ?? turns[0];
+const stopsNow = () => now()?.stops ?? [];
+const mineNow = () => !now() || now().id === ME();
 const player = new Player($('view') as HTMLCanvasElement);
 const sound = (player.sound = new Soundtrack());
 let songs: Song[] = [], listening = '';
@@ -49,8 +68,8 @@ const measure = () => { player.bottom = document.body.dataset.view === 'play' &&
 new ResizeObserver(measure).observe($('bar'));
 
 /** What was kept from last time: photos, or a timeline typed in without any. */
-async function saved() { if (!isSample && something()) return { n: photos.length }; const [n, e] = await Promise.all([store.countSaved(), store.savedEdits()]); return n || hasLife(e) ? { n } : null; }
-const something = () => photos.length > 0 || hasLife(edits);
+async function saved() { if (!isSample && something()) return { n: photos.length, others: people.length }; const [n, e, others] = await Promise.all([store.countSaved(), store.savedEdits(), store.countPeople()]); return n || hasLife(e) || others ? { n, others } : null; }
+const something = () => photos.length > 0 || hasLife(edits) || people.length > 0;
 
 function landing() {
   const stops = [...PLACES, PLACES[0]].map((p, i) => ({ ...p, key: 'l' + i, name: '', country: '', dates: '', shown: [], photos: [], density: 0 }) as unknown as Stop);
@@ -59,7 +78,7 @@ function landing() {
   player.set(stops, { segs: [{ kind: 'intro', t0: 0, dur: 63 }], dur: 63, beats: [], sync: 0 }, '');
   player.time = 13;
   if (calm) player.pause(); else player.play();
-  saved().then(s => { $('resume').hidden = !s; $('resume').textContent = s?.n ? `Carry on with your trip (${plural(s.n, 'photo')})` : 'Carry on with your timeline'; });
+  saved().then(s => { $('resume').hidden = !s; $('resume').textContent = s?.n ? `Carry on with your trip (${plural(s.n, 'photo')})` : s?.others ? 'Carry on with everyone' : 'Carry on with your timeline'; });
 }
 
 let toastTimer = 0;
@@ -87,7 +106,7 @@ function samePlace(a: Timeline, b: Timeline, t: number) {
  * is which beats things land on. Returns the new timing and where in it to be.
  */
 function refit(to: (old: Timeline, tl: Timeline) => number, reached = sound.offset + player.time / player.speed): { tl: Timeline; at: number } {
-  const old = player.tl, speed = edits.speed ?? 1, make = () => { const tl = buildTimeline(trip.stops, cut(), edits); return { tl, at: to(old, tl) }; };
+  const old = player.tl, speed = edits.speed ?? 1, make = () => { const tl = buildTimeline(stopsNow(), cut(), edits); return { tl, at: to(old, tl) }; };
   if (!songs.length || !old.dur || player.mode !== 'trip' || player.time < 0.05) return make();
   // Going round for ever, any lap will do. Otherwise the start of the trip may fall before the song's.
   const due = sound.at(reached) ?? reached, heard = sound.reached, live = heard !== null && (sound.easing || Math.abs(heard - due) < 0.4), pos = live ? heard : due;
@@ -110,18 +129,24 @@ function rebuild() {
   player.plain = !!edits.plain; $('simple').setAttribute('aria-pressed', String(!!edits.plain)); $('unfold').setAttribute('aria-pressed', String(!!edits.unfold));
   sound.arrange(planOf(songs, edits.playout)); sound.volume = edits.volume ?? 0.8; drawTune($('tune'), tuning);
   sharpen();
-  const now = trip;
-  routing = plot(trip.stops);
-  routing?.then(() => { if (trip !== now) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(true); });
+  const all = everyone(), was = trip;
+  turns = runs(all);
+  const it = now(), i = turns.indexOf(it);
+  player.next = i < turns.length - 1;
+  // Yours as well, for the list in the timeline.
+  const jobs = [...new Set([it?.stops ?? [], trip.stops])].map(plot).filter(j => j !== null);
+  routing = jobs.length ? Promise.all(jobs).then(() => {}) : null;
+  routing?.then(() => { if (trip !== was) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(true); });
   const old = player.tl, from = player.time;
   const { tl, at } = refit((old, tl) => { const t = anchor ? findPhoto(tl, anchor) : null; return t !== null && !wasPlaying ? t : seg && old.dur ? samePlace(old, tl, from) : from; });
   player.mode = 'trip'; player.speed = edits.speed ?? 1;
-  player.set(trip.stops, tl, trip.title);
+  player.set(stopsNow(), tl, it ? titleOf(it, turns.length > 1) : trip.title, all, all.findIndex(p => p.id === it?.id));
+  drawTurns(all);
   const t = anchor ? findPhoto(tl, anchor) : null;
   if (seg && old.dur) player.time = at;
   if (anchor && player.selected && t === null) player.selected = null;
   drawTrack(); editor.render(); tick(); tools();
-  const n = missingCount();
+  const n = mineNow() ? missingCount() : 0;
   $('missing').hidden = !n;
   $('missing').textContent = `${plural(n, 'photo')} to place`;
 }
@@ -145,7 +170,7 @@ function save() { if (isSample) return; clearTimeout(saveTimer); saveTimer = win
 
 function reset() {
   player.pause(); player.forget(); forgetUrls();
-  photos = []; edits = fresh(); undos.length = 0; skipped = new Set(); isSample = false; editor.open = null; lap = 0;
+  photos = []; people = []; following = ''; edits = fresh(); undos.length = 0; skipped = new Set(); isSample = false; editor.open = null; lap = 0;
 }
 
 // ---------- import ----------
@@ -157,7 +182,7 @@ async function add(found: Found[]) {
   const had = something();
   player.pause(); player.selected = null;
   try {
-    if (!had && await saved()) ({ photos, edits } = await restore());
+    if (!had && await saved()) ({ photos, edits, people } = await restore());
     view('work'); progress('Reading dates and places', 0);
     const [got] = await Promise.all([
       readPhotos(found, new Set(photos.map(p => p.id)), (n, all) => progress(`Reading dates and places: ${n} of ${all}`, (n / all) * 0.3)),
@@ -220,14 +245,14 @@ async function add(found: Found[]) {
   } finally { busy = false; }
 }
 function begin() {
-  if (!trip.stops.length) { view('home'); toast('Nothing to fly to yet: the photos need a place and a date first.'); return; }
+  if (!turns.length) { view('home'); toast('Nothing to fly to yet: the photos need a place and a date first.'); return; }
   player.time = 0;
   tick();
   if (!calm) player.play();
 }
 async function restore() {
-  const saved = await store.load();
-  return { photos: saved.photos, edits: { ...fresh(), ...(saved.edits ?? {}) } };
+  const [saved, others] = await Promise.all([store.load(), store.loadPeople()]);
+  return { people: others, photos: saved.photos, edits: { ...fresh(), ...(saved.edits ?? {}) } };
 }
 async function resume() {
   // Only went to the front page and back.
@@ -235,16 +260,16 @@ async function resume() {
   view('work'); progress('Opening your trip', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
   reset();
-  ({ photos, edits } = await restore());
+  ({ photos, edits, people } = await restore());
   view('play'); rebuild();
-  if (!trip.stops.length && openMissing().length) fixMissing(() => begin()); else begin();
+  if (!turns.length && openMissing().length) fixMissing(() => begin()); else begin();
 }
 /** A timeline typed in by hand. Photos can come later, or never. */
 async function life() {
   view('work'); progress('Opening the map', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
   if (isSample || !something()) reset();
-  if (!something() && await saved()) ({ photos, edits } = await restore());
+  if (!something() && await saved()) ({ photos, edits, people } = await restore());
   view('play'); rebuild(); going = true; showRoute();
 }
 /** A journey kept under a password. It brings its own settings, and any photos already here go into it. */
@@ -252,7 +277,7 @@ async function unlocked(journey: Partial<Edits>) {
   view('work'); progress('Opening the journey', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
   if (isSample || !something()) reset();
-  if (!something() && await saved()) ({ photos, edits } = await restore());
+  if (!something() && await saved()) ({ photos, edits, people } = await restore());
   const before = JSON.stringify(edits);
   // What was typed in about someone else's places makes no sense here. What was done to photos still does.
   edits = { ...fresh(), pick: edits.pick, size: edits.size, sync: edits.sync, volume: edits.volume, playout: edits.playout, ...journey };
@@ -340,6 +365,8 @@ const editor = new Editor({
   startOver: () => { reset(); songs = []; sound.set([], planOf([])); store.clear().then(() => view('home')); },
 });
 function editing(on: boolean) {
+  // Only your own journey can be changed here. Other people's are changed on their own computers.
+  if (on && !mineNow()) { if (!trip.stops.length) return toast('Only your own journey can be edited here, and there is none yet. Theirs can be changed on their computer, then added again.', 9000); follow(ME()); }
   if (on) { music(false); feel(false); }
   $('panel').hidden = !on;
   document.body.classList.toggle('editing', on);
@@ -349,7 +376,7 @@ function editing(on: boolean) {
   player.pause();
   const seg = segAt(player.tl, player.time);
   if (seg.kind === 'stop') { const s = seg.spreads.find(s => player.time < s.t0 + s.dur) ?? seg.spreads.at(-1)!; player.seek(settled(s)); }
-  editor.show(seg.kind === 'stop' ? trip.stops[seg.stop] : null);
+  editor.show(seg.kind === 'stop' ? stopsNow()[seg.stop] : null);
   document.querySelector('.place > button[aria-expanded=true]')?.scrollIntoView({ block: 'start' });
 }
 
@@ -376,21 +403,22 @@ new ResizeObserver(() => tools()).observe($('stage'));
 
 // ---------- timeline ----------
 function drawTrack() {
+  const stops = stopsNow();
   let marked = -Infinity;
   const { segs, dur } = player.tl, pc = (t: number) => (t / dur) * 100 + '%';
   $('segs').replaceChildren(...segs.flatMap(s => {
     if (s.kind === 'fly') { const e = h('div', { className: 'seg fly' }); e.style.left = pc(s.t0); e.style.width = pc(s.dur); return [e]; }
     if (s.kind !== 'stop') return [];
-    const stop = trip.stops[s.stop], n = Math.max(1, Math.min(stop.shown.length, Math.round(((s.dur / dur) * $('track').clientWidth) / 42)));
+    const stop = stops[s.stop], n = Math.max(1, Math.min(stop.shown.length, Math.round(((s.dur / dur) * $('track').clientWidth) / 42)));
     const e = h('div', { className: 'seg stop' }, stop.shown.length ? Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })) : (s.dur / dur) * $('track').clientWidth < 16 ? [] : [vehicleIcon(stop.home ? 'home' : 'place', 26)]);
     e.style.left = pc(s.t0); e.style.width = pc(s.dur);
     // Hundreds of names will not fit, so a long story is marked off in years instead.
-    const year = (i: number) => Math.floor(new Date(trip.stops[i]?.span?.[0] ?? 0).getUTCFullYear() / 5) * 5;
-    if (trip.stops.length > 60) { const x = (s.t0 / dur) * $('track').clientWidth; if (s.stop && (year(s.stop) === year(s.stop - 1) || x - marked < 42)) return [e]; marked = x; }
-    const name = h('div', { className: 'name' }, trip.stops.length > 60 ? String(new Date(stop.span![0]).getUTCFullYear()) : stop.name);
+    const year = (i: number) => Math.floor(new Date(stops[i]?.span?.[0] ?? 0).getUTCFullYear() / 5) * 5;
+    if (stops.length > 60) { const x = (s.t0 / dur) * $('track').clientWidth; if (s.stop && (year(s.stop) === year(s.stop - 1) || x - marked < 42)) return [e]; marked = x; }
+    const name = h('div', { className: 'name' }, stops.length > 60 ? String(new Date(stop.span![0]).getUTCFullYear()) : stop.name);
     name.dataset.stop = String(s.stop);
     const after = segs.find(o => o.kind === 'stop' && o.t0 > s.t0);
-    name.style.left = pc(s.t0); if (trip.stops.length <= 60) name.style.width = `calc(${pc((after?.t0 ?? dur) - s.t0)} - 8px)`;
+    name.style.left = pc(s.t0); if (stops.length <= 60) name.style.width = `calc(${pc((after?.t0 ?? dur) - s.t0)} - 8px)`;
     return [e, name];
   }));
   $('track').setAttribute('aria-valuemax', String(Math.round(dur)));
@@ -400,11 +428,12 @@ new ResizeObserver(() => { const w = $('track').clientWidth; if (Math.abs(w - tr
 
 let lastNow = -2;
 function tick() {
+  const stops = player.stops;
   if (player.mode !== 'trip' || !player.tl.dur) return;
   $('head').style.left = (player.time / player.tl.dur) * 100 + '%';
   const seg = segAt(player.tl, player.time), i = seg.kind === 'stop' ? seg.stop : -1;
-  const label = seg.kind === 'stop' ? trip.stops[i].name : seg.kind === 'unfold' && seg.words ? seg.words : seg.kind === 'fly' ? `${MODES[trip.stops[seg.to].by].verb} ${trip.stops[seg.to].name}` : trip.title;
-  $('play').textContent = player.playing ? 'Pause' : player.time >= player.tl.dur - 0.05 ? 'Replay' : 'Play';
+  const label = seg.kind === 'stop' ? stops[i].name : seg.kind === 'unfold' && seg.words ? seg.words : seg.kind === 'fly' ? `${MODES[stops[seg.to].by].verb} ${stops[seg.to].name}` : player.title;
+  $('play').textContent = player.playing ? 'Pause' : !player.next && player.time >= player.tl.dur - 0.05 ? 'Replay' : 'Play';
   if ($('now').textContent !== label) $('now').textContent = label;
   const track = $('track');
   track.setAttribute('aria-valuenow', String(Math.round(player.time))); track.setAttribute('aria-valuetext', label);
@@ -512,7 +541,13 @@ const tuning = {
 };
 $('feel').onclick = () => feel(!!$('tune').hidden);
 /** From the very beginning, the music starts there too. */
-player.onStart = () => { if (!saving && sound.offset) { sound.offset = 0; retime(); } };
+player.onStart = over => {
+  if (saving) return;
+  // Playing it all again goes back to the first person.
+  const first = over && turns.length > 1 && now() !== turns[0];
+  if (first) following = turns[0].id;
+  if (first || (sound.offset && (over || now() === turns[0]))) { sound.offset = 0; if (first) rebuild(); else retime(); }
+};
 /** Other songs after this one, or the same ones another number of times. What is playing plays on. */
 function replan(was = sound.reached) {
   store.saveSongs(songs); sound.arrange(planOf(songs, edits.playout));
@@ -553,10 +588,133 @@ store.loadSongs().then(s => { if (s.length && !songs.length) { songs = s; sound.
 for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => sound.retry(), true);
 document.addEventListener('visibilitychange', () => { if (document.hidden) sound.hold(); });
 
+// ---------- other people ----------
+const KIN = /\.(html?|csv)$/i;
+/** Moves the camera to somebody else, at the same date if they were about then. */
+function follow(id: string) {
+  const old = now(), to = turns.find(p => p.id === id);
+  if (!to || to === old) { if (to || id !== ME()) return; following = ''; return; }
+  const date = player.time > 0.05 && old ? dateAt(clockOf(old.stops, player.tl), player.time) : -Infinity, playing = player.playing;
+  following = id; player.selected = null; player.time = 0;
+  rebuild();
+  const t = timeAt(clockOf(to.stops, player.tl), date);
+  player.seek(Number.isFinite(t) ? t : 0);
+  if (playing) player.play();
+}
+/** A face for each person with a run of their own. */
+function drawTurns(all: Cast[]) {
+  const box = $('turns'), it = now();
+  box.hidden = turns.length < 2;
+  box.replaceChildren(...(box.hidden ? [] : turns.map(p => h('button', { title: `Follow ${p.name || 'this person'}`, 'aria-label': `Follow ${p.name || 'this person'}`, 'aria-pressed': String(p === it), onclick: () => follow(p.id) }, faceEl(p, COLOURS[all.findIndex(o => o.id === p.id) % COLOURS.length], 36)))));
+}
+function alter(edit: (list: Person[]) => Person[]) {
+  const before = people;
+  people = edit(people);
+  remember(() => { people = before; if (!isSample) store.savePeople(people); });
+  if (!isSample) store.savePeople(people);
+}
+let resumeAfterKin = false;
+function kin() {
+  resumeAfterKin = player.playing && player.mode === 'trip';
+  if (player.mode === 'trip') player.pause();
+  music(false); feel(false); editing(false); tools(); showKin();
+}
+function showKin() {
+  const dialog = $('kin') as HTMLDialogElement;
+  drawCast(dialog, {
+    people: () => (player.mode === 'trip' ? everyone() : []), me: ME,
+    set: (id, c) => {
+      if (id === ME()) change(e => { e.me = { id: newId(), ...e.me, ...c }; if (c.born !== undefined && e.born !== undefined) { e.born = c.born; e.bornAs = 'year'; } });
+      else { alter(l => l.map(p => (p.id === id ? { ...p, ...c } : p))); rebuild(); }
+      showKin();
+    },
+    remove: id => {
+      const gone = people.find(p => p.id === id)!;
+      alter(l => l.filter(p => p.id !== id));
+      if (!isSample) store.dropStops(id);
+      if (gone.stops) { const undo = undos.pop()!; remember(() => { undo(); store.saveStops(gone); }); }
+      rebuild(); showKin();
+      if (!turns.length) { dialog.close(); view('home'); }
+      toast(`${gone.name || 'They'} ${gone.name ? 'was' : 'were'} taken off the map.`);
+    },
+    bring: () => bring.click(),
+    close: () => { dialog.close(); if (resumeAfterKin) player.play(); },
+    start: () => { dialog.close(); if (turns.length) { following = turns[0].id; sound.offset = 0; player.time = 0; rebuild(); begin(); } },
+  });
+}
+/** Journeys from other people's exported pages, and family sheets. Adding a newer copy takes the place of the old one. */
+async function gather(list: File[]) {
+  if (busy) return toast('Still reading the last lot. Try again in a moment.');
+  busy = true;
+  ($('kin') as HTMLDialogElement).close(); player.pause();
+  const notes: string[] = [], got: Person[] = [];
+  try {
+    if (isSample) reset();
+    view('work'); progress('Opening their journeys', 0.2);
+    await Promise.all([loadPlaces(), loadWorld()]);
+    if (!something() && await saved()) ({ photos, edits, people } = await restore());
+    for (const [i, f] of list.entries()) {
+      progress(`Opening ${f.name}`, 0.2 + (i / list.length) * 0.7);
+      const base = f.name.replace(/\.[^.]+$/, '');
+      try {
+        if (/\.csv$/i.test(f.name)) got.push(...await fromSheet(f, notes));
+        else {
+          const found = unpack(await f.text(), base);
+          await each(found.flatMap(p => p.stops!.flatMap(s => s.photos)), LANES, async p => { p.thumb = await small(p.view!).catch(() => p.view); });
+          got.push(...found);
+        }
+      } catch (e) { console.warn(e); notes.push(/\.csv$/i.test(f.name) ? `${f.name} could not be read. ${e instanceof Error ? e.message : ''}` : `${f.name} is not a web page exported from here, or was made by an older version.`); }
+    }
+    const self = got.filter(p => p.id === ME()), others = [...new Map(got.filter(p => p.id !== ME()).map(p => [p.id, p])).values()];
+    if (self.length) notes.push('Left out your own file, since you are here already.');
+    if (others.length) {
+      alter(l => {
+        const next = [...l];
+        for (const p of others) {
+          const k = next.findIndex(o => o.id === p.id), old = next[k];
+          // What was set here about them stays, unless the new copy says something about it.
+          if (old) next[k] = { ...p, name: old.name || p.name, face: p.face ?? old.face, born: p.born ?? old.born, lead: old.lead }; else next.push(p);
+        }
+        return next;
+      });
+      for (const p of others) if (p.stops) await store.saveStops(p);
+      notes.unshift(`Added ${others.map(p => p.name || 'someone without a name').slice(0, 6).join(', ')}${others.length > 6 ? ` and ${others.length - 6} more` : ''}.`);
+    }
+    if (!something()) { view('home'); toast(notes.join(' ') || 'Nothing in there to add.', 9000); return; }
+    view('play'); following = ''; player.time = 0; rebuild(); player.time = 0; tick();
+    if (!turns.length) { view('home'); toast(notes.join(' '), 9000); return; }
+    toast(notes.join(' ') || 'Nothing in there to add.', notes.length > 1 ? 9000 : 4000);
+    resumeAfterKin = false; showKin();
+    if (store.storageFailed) toast('This browser would not save them, so they will be gone when you close the page.', 9000);
+  } catch (e) { console.error(e); toast('Something went wrong adding them.'); view(something() ? 'play' : 'home'); } finally { busy = false; }
+}
+async function fromSheet(f: File, notes: string[]): Promise<Person[]> {
+  const raw = await f.arrayBuffer();
+  // Older versions of Excel do not save as Unicode.
+  let text: string;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { text = new TextDecoder('windows-1252').decode(raw); }
+  const s = readSheet(text), places = placesIn(s), at = new Map<string, Spot | undefined>([...places].map(([k, v]) => [k, v.at]));
+  const unsure = [...places].filter(([, v]) => !v.sure);
+  if (unsure.length) {
+    const about = (k: string) => { const r = s.rows.filter((r: Row) => askAs(r) === k); return [...new Set(r.map(o => `${o.person}, ${o.when!.year}`))].slice(0, 3).join('; '); };
+    const said = await askPlaces($('fix') as HTMLDialogElement, unsure.map(([text, v]) => ({ text, guess: v.at, who: about(text) })), [...places.values()].filter(v => v.sure).map(v => v.at!));
+    if (!said) return [];
+    for (const [k, v] of said) at.set(k, v);
+  }
+  if (s.problems.length) notes.push(`${s.problems.slice(0, 3).join(' ')}${s.problems.length > 3 ? ` And ${s.problems.length - 3} more rows like that.` : ''}`);
+  const out = peopleFrom(s, at);
+  if (!out.length) notes.push(`${f.name} has nobody in it yet. Rows for people called Example are ignored.`);
+  return out;
+}
+
 // ---------- buttons, drops, keys ----------
 $('songs').onchange = () => { const i = $('songs') as HTMLInputElement, f = [...i.files!]; i.value = ''; if (f.length) addSongs(f); };
 const files = $('files') as HTMLInputElement, folder = $('folder') as HTMLInputElement;
 for (const input of [files, folder]) input.addEventListener('change', () => { const f = fromInput(input.files!); input.value = ''; if (f.length) add(f); });
+const bring = $('bring') as HTMLInputElement;
+bring.onchange = () => { const f = [...bring.files!]; bring.value = ''; if (f.length) gather(f); };
+$('kinfolk').onclick = () => kin();
+$('gather').onclick = async () => { if (await saved() && !something()) await resume(); kin(); };
 if (!('webkitdirectory' in folder)) $('pick-folder').hidden = true;
 $('pick-folder').onclick = () => folder.click();
 $('pick-files').onclick = () => files.click();
@@ -570,10 +728,13 @@ $('leave').onclick = () => { player.pause(); player.selected = null; tools(); if
 $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
-$('export').onclick = async () => { player.pause(); music(false); feel(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
+$('export').onclick = async () => { player.pause(); music(false); feel(false); await routing; await Promise.all(turns.map(p => plot(p.stops)));
+  if (!edits.me) { edits.me = { id: newId() }; save(); turns = runs(everyone()); }
+  const all = everyone();
+  askExport($('out') as HTMLDialogElement, { everyone: all, me: all.find(p => p.id === ME()), named: name => { edits.me = { ...edits.me!, name: name || undefined }; save(); }, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
 let going = false;
-$('way').onclick = () => { going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
-function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!trip.stops.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
+$('way').onclick = () => { if (!mineNow() && trip.stops.length) follow(ME()); going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
+function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
 $('simple').onclick = () => {
   change(e => { e.plain = !e.plain || undefined; });
   if (!edits.plain && !player.satellite()) setTimeout(() => { if (!edits.plain && !player.satellite()) toast('The satellite map is not loading, so this is the simple one. Check the connection, or close some other tabs.', 9000); }, 5000);
@@ -586,7 +747,7 @@ const carries = (e: DragEvent) => e.dataTransfer?.types.includes('Files');
 addEventListener('dragenter', e => { if (carries(e)) { depth++; $('over').hidden = false; } });
 addEventListener('dragleave', e => { if (carries(e) && --depth <= 0) { depth = 0; $('over').hidden = true; } });
 addEventListener('dragover', e => { if (carries(e)) e.preventDefault(); });
-addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); ($('route') as HTMLDialogElement).close(); const got = await fromDrop(e.dataTransfer!), tunes = got.filter(f => AUDIO.test(f.path)); if (tunes.length && tunes.length === got.length) addSongs(tunes.map(f => f.file)); else add(got); });
+addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); ($('route') as HTMLDialogElement).close(); ($('kin') as HTMLDialogElement).close(); const got = await fromDrop(e.dataTransfer!), tunes = got.filter(f => AUDIO.test(f.path)); if (tunes.length && tunes.length === got.length) addSongs(tunes.map(f => f.file)); else if (got.length && got.every(f => KIN.test(f.path))) gather(got.map(f => f.file)); else add(got); });
 
 $('mark').onclick = () => askName($('open') as HTMLDialogElement, '', unlocked);
 let typed = '';
@@ -632,11 +793,13 @@ function saver(on: boolean) {
   $('full').textContent = on ? 'Exit screensaver' : 'Screensaver';
 }
 player.onLap = () => {
-  lap++;
-  // The song carries on, and the next lap is cut to wherever it has got to.
-  // Songs set to play so many times start over with it.
-  if (songs.length) { const now = sound.offset + player.tl.dur / player.speed; sound.offset = planOf(songs, edits.playout).back === null ? 0 : sound.at(now) ?? 0; }
-  player.time = 0;
+  const to = (turns.indexOf(now()) + 1) % Math.max(1, turns.length);
+  if (!to) lap++;
+  // The song carries on, and the next run is cut to wherever it has got to.
+  // Songs set to play so many times start over once everyone has had a turn.
+  if (songs.length) { const at = sound.offset + player.tl.dur / player.speed; sound.offset = !to && planOf(songs, edits.playout).back === null ? 0 : onward(scoreOf(songs, edits.playout), at); }
+  following = turns[to]?.id ?? '';
+  player.time = 0; player.selected = null;
   rebuild();
   player.time = 0;
 };
@@ -654,5 +817,5 @@ for (const e of ['pointermove', 'pointerdown', 'keydown']) addEventListener(e, w
 
 view('home');
 // Opened at #screensaver it starts the saved trip by itself, for wallpaper and kiosk apps.
-if (location.hash === '#screensaver') saved().then(async s => { if (s) { await resume(); if (trip.stops.length) saver(true); } });
+if (location.hash === '#screensaver') saved().then(async s => { if (s) { await resume(); if (turns.length) saver(true); } });
 document.fonts?.ready.then(() => player.draw());

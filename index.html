@@ -7,8 +7,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="Drop in a folder of travel photos and watch the trip fly past on a globe.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-28 -28 56 56'%3E%3Ccircle r='28' fill='%23d8321b'/%3E%3Cpath transform='rotate(45) scale(.85)' fill='%23fff' d='M0-24c2.6 0 3.6 4 3.6 9v8L24 6v5L3.6 5.500 2.900 15l6 4.500V23L0 20.500-9 23v-3.500l6-4.500L-3.600 5.500-24 11V6L-3.600-7v-8c0-5 1-9 3.600-9z'/%3E%3C/svg%3E">
-  <script type="module" crossorigin src="./assets/index-BEBxk-4B.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-D_djQpQI.css">
+  <script type="module" crossorigin src="./assets/index-BJqu7ZAK.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CYd_2_IG.css">
 </head>
 <body data-view="home">
 <main id="stage">
@@ -24,7 +24,7 @@
         <button id="pick-folder" class="main">Choose a folder</button>
         <button id="pick-files" class="main">Choose photos</button>
       </div>
-      <div class="row"><button id="resume" class="text" hidden></button><button id="life" class="text">Start without photos</button><button id="sample" class="text">Watch a sample trip</button></div>
+      <div class="row"><button id="resume" class="text" hidden></button><button id="life" class="text">Start without photos</button><button id="gather" class="text">Put several people together</button><button id="sample" class="text">Watch a sample trip</button></div>
     </div>
     <p class="foot">Your photos stay on this device. Nothing is uploaded.</p>
   </section>
@@ -38,6 +38,7 @@
   <section id="bar" aria-label="Playback">
     <div class="keys">
       <button id="leave"></button>
+      <span id="turns" role="group" aria-label="Who the camera follows" hidden></span>
       <button id="play" class="main"></button>
       <span id="now"></span>
       <button id="missing" class="warn" hidden></button>
@@ -45,6 +46,7 @@
       <button id="feel" aria-expanded="false" aria-controls="tune">Feel</button>
       <button id="simple" aria-pressed="false" title="Plain colours for countries and states instead of satellite ground">Simple map</button>
       <button id="unfold" aria-pressed="false" title="Lay the globe out flat after every ten years, and at the end">Unfold</button>
+      <button id="kinfolk">People</button>
       <button id="way">Timeline</button>
       <button id="tunes" aria-expanded="false" aria-controls="music">Music</button>
       <button id="full">Screensaver</button>
@@ -56,11 +58,14 @@
 </main>
 <aside id="panel" aria-label="Edit the trip" hidden></aside>
 <dialog id="fix" aria-labelledby="fix-title"></dialog>
+<dialog id="kin" aria-labelledby="kin-title"></dialog>
+<dialog id="face" aria-labelledby="face-title"></dialog>
 <dialog id="open" aria-labelledby="open-title"></dialog>
 <dialog id="route" aria-labelledby="route-title"></dialog>
 <dialog id="out" aria-labelledby="out-title"></dialog>
 <div id="toast" role="status" hidden></div>
 <input type="file" id="files" multiple hidden accept="image/*,.heic,.heif,.json">
+<input type="file" id="bring" multiple hidden accept=".html,.htm,.csv,text/html,text/csv">
 <input type="file" id="songs" multiple hidden accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg">
 <input type="file" id="folder" multiple hidden webkitdirectory>
 </body>

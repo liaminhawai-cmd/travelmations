@@ -168,7 +168,7 @@ dialog header h2 { flex: 1; }
   .keys #play { min-width: 74px; }
   .four { grid-template-columns: 1fr 1fr; }
 }
-@media (max-width: 1240px) {
+@media (max-width: 1330px) {
   /* One row that slides sideways, so the buttons do not take over the screen. */
   .keys { overflow-x: auto; margin-inline: -16px; padding: 3px 16px; scrollbar-width: none; }
   #now { display: none; }
@@ -176,7 +176,7 @@ dialog header h2 { flex: 1; }
 }
 @media (max-width: 620px) {
   .keys button { font-size: 15px; }
-  body.editing #now, body.editing #add, body.editing #feel, body.editing #full, body.editing #tunes, body.editing #way, body.editing #export { display: none; }
+  body.editing #now, body.editing #add, body.editing #feel, body.editing #kinfolk, body.editing #full, body.editing #tunes, body.editing #way, body.editing #export { display: none; }
   .two { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
@@ -196,3 +196,20 @@ button[aria-pressed=true]#simple, button[aria-pressed=true]#unfold { background:
 .pace select { width: auto; }
 @media (max-width: 620px) { #tune { max-height: 46%; } }
 .song .pace { grid-column: 1 / -1; }
+.face { display: inline-grid; place-items: center; box-sizing: border-box; border: 3px solid; border-radius: 50%; object-fit: cover; color: #fff; font-weight: 750; flex: none; }
+#turns { display: flex; gap: 4px; }
+#turns[hidden] { display: none; }
+#turns button { padding: 2px; min-width: 44px; border-color: transparent; background: none; opacity: .55; display: grid; place-items: center; }
+#turns button[aria-pressed=true] { opacity: 1; box-shadow: 0 0 0 3px var(--ink); }
+.row.start { justify-content: flex-start; }
+#kin { width: min(640px, calc(100% - 24px)); }
+.person { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.person .who { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 10px; grid-column: 2 / -1; }
+.person .tick { grid-column: 2; }
+.facebtn { grid-row: 1 / 3; display: grid; justify-items: center; gap: 4px; padding: 6px 2px; font-size: 14px; border-color: transparent; background: none; }
+.crop { display: grid; gap: 10px; justify-items: center; }
+.crop canvas { width: 280px; height: 280px; border-radius: 10px; touch-action: none; cursor: grab; }
+.crop label { width: 280px; }
+.ph.on img { opacity: 1; }
+.person .who input { width: 100%; box-sizing: border-box; min-height: 44px; padding: 6px 12px; font: inherit; border: 1px solid #8b9bb0; border-radius: 8px; }
+.problem:empty { display: none; }

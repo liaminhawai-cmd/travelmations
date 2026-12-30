@@ -8,6 +8,9 @@ import { thin, type Area } from './areas';
 import { bound, countriesOf, findCountry, loadWorld, type Country, type Shape } from './geography';
 import { evenly, lineKm } from './network';
 import { MODES, drawHouse, drawVehicle, turns } from './transport';
+import { clockOf, spread, trackOf, whereAt, type Bubble, type Track } from './crowd';
+import { COLOURS, initials } from './faces';
+import { blobOf, type Cast } from './people';
 import { EARTH_KM, angle, clamp } from './geo';
 import type { Soundtrack } from './soundtrack';
 import { WEIGHT, segAt, type Seg, type Spread, type Timeline } from './timeline';
@@ -42,9 +45,14 @@ export class Player {
   speed = 1;
   /** Screensaver: start again at the end, after onLap has had a chance to change the photos. */
   loop = false;
+  /** Somebody else's run comes after this one. */
+  next = false;
   onLap = () => {};
   /** About to play from the very beginning. */
-  onStart = () => {};
+  onStart = (_over: boolean) => {};
+  /** Everyone, in a fixed order so colours stay put, and which of them this run is about. */
+  private everyone: Cast[] = []; private lead = -1;
+  private tracks: (Track | null)[] = [];
   onTick = () => {};
 
   sound: Soundtrack | null = null;
@@ -93,18 +101,25 @@ export class Player {
     if (!fixed) requestAnimationFrame(this.frame);
   }
 
-  set(stops: Stop[], tl: Timeline, title: string) {
+  /** Where the others are at each moment of this run. */
+  private follows() {
+    const clock = this.everyone.length > 1 ? clockOf(this.stops, this.tl) : [];
+    this.tracks = this.everyone.map((p, i) => (i === this.lead ? null : trackOf(p, clock)));
+  }
+  set(stops: Stop[], tl: Timeline, title: string, everyone: Cast[] = [], lead = -1) {
+    this.everyone = everyone; this.lead = lead;
     this.stops = stops; this.tl = tl; this.title = title;
     this.legs = stops.slice(1).map((s, i) => leg(stops[i], s));
     this.fits.clear();
     this.zooms = stopZooms(stops, tl.quick, i => this.legs[i].far, tl.tune);
+    this.follows();
     this.locate();
     this.boxes.clear();
     this.time = Math.min(this.time, tl.dur);
     this.draw();
   }
   /** The same trip at another pace. */
-  retime(tl: Timeline) { this.tl = tl; this.zooms = stopZooms(this.stops, tl.quick, i => this.legs[i].far, tl.tune); this.boxes.clear(); this.draw(); }
+  retime(tl: Timeline) { this.tl = tl; this.zooms = stopZooms(this.stops, tl.quick, i => this.legs[i].far, tl.tune); this.follows(); this.boxes.clear(); this.draw(); }
   /** Roads and rails arrive a moment after the trip does. */
   reroute() { this.legs = this.stops.slice(1).map((s, i) => leg(this.stops[i], s)); this.locate(); this.draw(); }
   /** Where the camera looks on a leg that follows a road: the vehicle, with the bends averaged out. */
@@ -148,7 +163,7 @@ export class Player {
   /** Drops the loaded copy of a picture that has been remade. */
   refresh(id: string) { this.big.get(id)?.close(); this.big.delete(id); this.boxes.clear(); this.draw(); }
   seek(t: number) { if (this.sound) this.sound.easing = false; this.time = clamp(t, 0, this.tl.dur); this.look = { lat: 0, lon: 0, z: 1 }; this.draw(); this.onTick(); }
-  play() { if (!this.tl.dur) return; if (this.time >= this.tl.dur - 0.05) this.time = 0; if (!this.time) this.onStart(); this.look = { lat: 0, lon: 0, z: 1 }; this.playing = true; this.selected = null; this.draw(); this.onTick(); }
+  play() { if (!this.tl.dur) return; const over = this.time >= this.tl.dur - 0.05; if (over) this.time = 0; if (!this.time) this.onStart(over); this.look = { lat: 0, lon: 0, z: 1 }; this.playing = true; this.selected = null; this.draw(); this.onTick(); }
   pause() { this.playing = false; this.draw(); this.onTick(); }
   toggle() { if (this.playing) this.pause(); else this.play(); }
   forget() { for (const m of [this.big, this.small]) { m.forEach(b => b?.close()); m.clear(); } this.time = 0; this.selected = null; }
@@ -179,10 +194,10 @@ export class Player {
       this.time += dt * (this.mode === 'landing' ? 1 : this.speed);
       if (this.sound?.on && this.mode === 'trip') {
         const left = (this.tl.dur - this.time) / this.speed;
-        const ahead = this.sound.follow(this.time / this.speed, this.loop ? 1 : clamp(left / 2.5, 0, 1));
+        const ahead = this.sound.follow(this.time / this.speed, this.loop || this.next ? 1 : clamp(left / 2.5, 0, 1));
         if (ahead !== null) this.time = Math.max(0, this.time + (this.sound.easing ? clamp(ahead / 0.4, -1, 1) * 0.45 * dt : clamp(ahead, -0.05, 0.05) * 0.2) * this.speed);
       }
-      if (this.time >= this.tl.dur) { if (this.mode === 'landing') this.time = 0; else if (this.loop) { this.time = 0; this.onLap(); } else { this.time = this.tl.dur; this.playing = false; } }
+      if (this.time >= this.tl.dur) { if (this.mode === 'landing') this.time = 0; else if (this.loop || this.next) { this.time = 0; this.onLap(); } else { this.time = this.tl.dur; this.playing = false; } }
       this.dirty = true;
       this.onTick();
     }
@@ -195,7 +210,9 @@ export class Player {
     if (map.has(p.id)) return map.get(p.id);
     if (!blob) return null;
     map.set(p.id, null);
-    this.wait(createImageBitmap(blob).then(b => { if (map.has(p.id)) map.set(p.id, b); else b.close(); this.draw(); }).catch(() => {}));
+    // Where the small copy is really the big one, shrink it on the way in.
+    const how: ImageBitmapOptions | undefined = map === this.small && blob === p.view ? { resizeWidth: 320, resizeQuality: 'medium' } : undefined;
+    this.wait(createImageBitmap(blob, how).then(b => { if (map.has(p.id)) map.set(p.id, b); else b.close(); this.draw(); }).catch(() => {}));
     return null;
   }
   /** Full-size pictures for this stop and the next only: a trip of them would not fit in a phone's memory. */
@@ -253,7 +270,8 @@ export class Player {
     for (let i = 0; i < Math.min(this.legs.length, here); i++) this.route(cam, this.legs[i], 1);
     if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap));
     this.pins(cam, seg, here);
-    if (seg.kind === 'fly') this.vehicle(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap));
+    const moving = seg.kind === 'fly' ? this.vehicle(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap)) : null;
+    this.crowd(cam, seg, moving ?? null, k);
     if (seg.kind === 'fly') this.caption(this.stops[seg.to], clamp((this.time - seg.t0) / 0.25, 0, 1)); else if (seg.kind === 'stop') this.caption(this.stops[seg.stop], 1);
     if (seg.kind === 'unfold') { const a = cam.flat ?? 0; if (seg.last) this.words(1, true); else this.words(a, false, seg.words); }
     this.year(seg, k);
@@ -390,6 +408,66 @@ export class Player {
     return geoDistance([cam.lon, cam.lat], [l.pts[0].lon, l.pts[0].lat]) - l.far < Math.asin(Math.min(1, Math.hypot(this.w, this.h) / cam.R)) + 0.05;
   }
 
+  private pictures = new Map<string, Blob>();
+  private face(p: Cast, colour: string, px: number, py: number, r: number, a: number, name: string, tail?: { x: number; y: number }) {
+    const x = this.x;
+    x.save();
+    x.globalAlpha = a;
+    if (tail && Math.hypot(tail.x - px, tail.y - py) > r) {
+      // A pointer down to the spot, thin where it lands.
+      const d = Math.hypot(tail.x - px, tail.y - py), nx = -(tail.y - py) / d, ny = (tail.x - px) / d, w = r * 0.42;
+      x.beginPath(); x.moveTo(px + nx * w, py + ny * w); x.lineTo(tail.x, tail.y); x.lineTo(px - nx * w, py - ny * w); x.closePath(); x.fillStyle = colour; x.fill();
+    }
+    x.shadowColor = 'rgba(3,12,28,.5)'; x.shadowBlur = 8 * this.dpr;
+    x.beginPath(); x.arc(px, py, r, 0, 7); x.fillStyle = colour; x.fill();
+    x.shadowColor = 'transparent';
+    let im: ImageBitmap | null | undefined;
+    if (p.face) {
+      if (!this.pictures.has(p.face)) this.pictures.set(p.face, blobOf(p.face));
+      im = this.load(this.small, { id: 'face:' + p.id + p.face.length + p.face.slice(-24) } as Photo, this.pictures.get(p.face));
+    }
+    const s = r * 0.88;
+    if (im) { x.save(); x.beginPath(); x.arc(px, py, s, 0, 7); x.clip(); x.drawImage(im, px - s, py - s, s * 2, s * 2); x.restore(); }
+    else { x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle'; this.shrinkTo(initials(p.name), r * 0.95, 750, r * 1.5); x.fillText(initials(p.name), px, py + r * 0.06); }
+    if (name) {
+      this.shrinkTo(name, clamp(r * 0.62, 11, 15), 700, r * 3.2);
+      x.textAlign = 'center'; x.textBaseline = 'top'; x.lineJoin = 'round'; x.lineWidth = 4; x.strokeStyle = 'rgba(8,20,40,.85)';
+      x.strokeText(name, px, py + r * 0.72); x.fillStyle = '#fff'; x.fillText(name, px, py + r * 0.72);
+    }
+    x.restore();
+  }
+  /** Everybody's face, where they are on this date. The one being followed is bigger, and rides with the vehicle. */
+  private crowd(cam: Camera, seg: Seg, moving: { x: number; y: number } | null, k: number) {
+    const lead = this.everyone[this.lead], x = this.x, r = clamp(this.L.R * 0.052, 13, 22), many = this.everyone.length > 1;
+    const who: { p: Cast; i: number; at: { x: number; y: number }; a: number }[] = [], bubbles: Bubble[] = [];
+    if (lead && (lead.name || lead.face)) {
+      const i = seg.kind === 'stop' || seg.kind === 'unfold' ? seg.stop : seg.kind === 'intro' ? 0 : this.stops.length - 1, s = this.stops[i], q = project(cam, s.lat, s.lon);
+      const at = moving ?? (seg.kind !== 'fly' && q.seen && q.z > 0.05 ? q : null), a = seg.kind === 'intro' ? clamp((k - 0.5) / 0.3, 0, 1) : 1, R = r * 1.45;
+      if (at && a > 0) { who.push({ p: lead, i: this.lead, at, a }); bubbles.push({ x: at.x, y: at.y - R - (moving ? 24 : 13), r: R, fixed: true }); }
+    }
+    if (many) this.everyone.forEach((p, i) => {
+      const t = this.tracks[i];
+      if (!t) return;
+      const w = whereAt(t, this.time);
+      if (w.here <= 0) return;
+      const go = geoInterpolate([w.a.lon, w.a.lat], [w.b.lon, w.b.lat]), u = easeCubicInOut(w.u), at = go(u), q = project(cam, at[1], at[0]);
+      // The way they came, fading once they are there.
+      const trail = w.a === w.b ? 0 : 1 - clamp(w.since / 0.9, 0, 1);
+      if (trail > 0) {
+        x.beginPath();
+        let down = false, was = 0;
+        for (let j = 0; j <= 24; j++) { const g = go((u * j) / 24), v = project(cam, g[1], g[0]); if (!v.seen) { down = false; continue; } if (down && !(cam.flat && Math.abs(v.x - was) > cam.R)) x.lineTo(v.x, v.y); else x.moveTo(v.x, v.y); down = true; was = v.x; }
+        x.globalAlpha = trail * w.here * 0.85; x.strokeStyle = COLOURS[i % COLOURS.length]; x.lineWidth = 2.5; x.lineCap = 'round'; x.stroke(); x.globalAlpha = 1;
+      }
+      if (!q.seen || q.z < 0.05 || q.x < -r || q.x > this.w + r || q.y < -r || q.y > this.h + r * 3) return;
+      const grow = r * (0.4 + 0.6 * w.here);
+      who.push({ p, i, at: q, a: w.here * clamp((q.z - 0.05) / 0.1, 0, 1) }); bubbles.push({ x: q.x, y: q.y - grow - 8, r: grow });
+    });
+    const placed = spread(bubbles), named = who.length <= 9;
+    // The one being followed goes on last, so nobody covers them.
+    for (let j = who.length - 1; j >= 0; j--) { const o = who[j], b = placed[j]; this.face(o.p, COLOURS[o.i % COLOURS.length], b.x, b.y, b.r, o.a, many && named ? o.p.name.split(/\s+/)[0] : '', o.at); }
+  }
+
   private vehicle(cam: Camera, l: Leg, k: number) {
     if (l.by === 'none') return;
     const x = this.x, n = l.pts.length - 1;
@@ -405,6 +483,7 @@ export class Player {
     const put = (px: number, py: number, k2: number) => { x.save(); x.translate(px, py); x.rotate(turn); x.scale(k2, k2); drawVehicle(x, l.by); x.restore(); };
     if (fly && s.seen) { x.save(); x.globalAlpha = 0.35; x.filter = 'brightness(0)'; put(s.x + 3, s.y + 5, size * 0.8); x.restore(); }
     put(q.x, q.y, size);
+    return { x: q.x, y: q.y };
   }
 
   /** Every place visited keeps a small print standing on the globe. */
