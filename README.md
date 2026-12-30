@@ -8,6 +8,7 @@ Everything runs in the browser. Photos are never uploaded, the globe imagery shi
 
 - **Where and when** come from each photo's metadata, then from Google Takeout `.json` files, then from dates in file names. A photo with a time but no place borrows the place of one taken within two hours, or of the photos either side of it if those two agree. Anything still missing is asked about, in batches, and rough answers ("June 2019", "Japan") are fine.
 - **Stops** are stays in one area, ranked by number of photos with bursts counted once. Up to 16 by default, adjustable in the editor.
+- **Transport** is a plane between countries, over 600 km, or when the photos are too close in time to have driven; otherwise a car, or a ferry for a short hop over water. The Route view changes any of them, removes lines, and groups nearby stops into one.
 - **Photos** at each stop are spread across the stay, taking the sharpest of each stretch and skipping near-duplicates.
 
 ## Leaving it running
@@ -19,6 +20,10 @@ Everything runs in the browser. Photos are never uploaded, the globe imagery shi
 Past 1,500 photos only the likely picks get a full screen-size copy, so a very large library does not fill the disk. Choosing another one remakes it while the original is still open, or after the same folder is dropped again.
 
 Videos and raw camera files are skipped. HEIC works in every browser.
+
+## Music
+
+Add songs with the Music button, or drop audio files on the page. The beat is found in the browser (spectral flux onsets, autocorrelated tempo, dynamic programming beat tracking), then the timeline is rebuilt so photos land on beats and places change on bars. One slider runs from off, through peaceful, to dynamic. Songs stay on the device, except inside files you export.
 
 ## Working on it
 

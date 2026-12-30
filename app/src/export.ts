@@ -1,8 +1,9 @@
-import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat, getFirstEncodableVideoCodec } from 'mediabunny';
-import { frameSize, plan, type Quality, type Shape } from './presets';
+import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec } from 'mediabunny';
+import type { Song } from './music';
+import { SOUND_RATE, frameSize, plan, type Quality, type Shape } from './presets';
 import { tilesFor, Earth } from './earth';
 import { Player } from './player';
-import { buildTimeline } from './timeline';
+import { buildTimeline, type Music } from './timeline';
 import type { Trip } from './trip';
 import type { Photo } from './types';
 import type { Packed } from './viewer';
@@ -12,8 +13,32 @@ type Progress = (k: number) => void;
 export interface Made { blob: Blob; name: string }
 const fileName = (title: string, ext: string) => (title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Trip') + '.' + ext;
 
-export async function makeVideo(trip: Trip, o: { quality: Quality; shape: Shape; speed: number; plain: boolean }, progress: Progress, signal: AbortSignal): Promise<Made> {
-  const tl = buildTimeline(trip.stops), seconds = tl.dur / o.speed, { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
+/** What to play and how to cut to it. */
+export interface Look { speed: number; plain: boolean; songs: Song[]; music?: Music }
+
+/** The playlist as one stretch of sound, going round to fill the time and fading out at the end. */
+async function mixdown(songs: Song[], seconds: number, fade: boolean): Promise<AudioBuffer> {
+  const rate = 48000, ctx = new OfflineAudioContext(2, Math.ceil(seconds * rate), rate), out = ctx.createGain();
+  out.connect(ctx.destination);
+  if (fade) { out.gain.setValueAtTime(1, Math.max(0, seconds - 2.5)); out.gain.linearRampToValueAtTime(0, seconds); }
+  const decoded = new Map<Song, AudioBuffer>();
+  for (let t = 0, i = 0; t < seconds; i++) {
+    const s = songs[i % songs.length];
+    if (!decoded.has(s)) decoded.set(s, await ctx.decodeAudioData(await s.blob.arrayBuffer()));
+    const n = ctx.createBufferSource();
+    n.buffer = decoded.get(s)!; n.connect(out); n.start(t);
+    t += Math.max(1, s.duration);
+  }
+  return ctx.startRendering();
+}
+function slice(b: AudioBuffer, from: number, to: number) {
+  const n = Math.min(b.length, to) - from, part = new AudioBuffer({ length: n, numberOfChannels: b.numberOfChannels, sampleRate: b.sampleRate });
+  for (let c = 0; c < b.numberOfChannels; c++) part.copyToChannel(b.getChannelData(c).subarray(from, from + n), c);
+  return part;
+}
+
+export async function makeVideo(trip: Trip, o: Look & { quality: Quality; shape: Shape }, progress: Progress, signal: AbortSignal): Promise<Made> {
+  const tl = buildTimeline(trip.stops, o.music), seconds = tl.dur / o.speed, { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
   if (typeof VideoEncoder === 'undefined') throw new Error('This browser cannot make videos. Use a current Chrome, Edge or Safari, or export a web page instead.');
   // H.264 plays on everything. At 4K the newer ones look far better for the same size.
   const mp4 = await getFirstEncodableVideoCodec(o.quality === 'uhd' ? ['hevc', 'avc'] : ['avc', 'hevc'], { width, height, bitrate });
@@ -31,11 +56,20 @@ export async function makeVideo(trip: Trip, o: { quality: Quality; shape: Shape;
     player.set(trip.stops, tl, trip.title);
     const source = new CanvasSource(canvas, { codec, bitrate, keyFrameInterval: 4 });
     output.addVideoTrack(source, { frameRate: FPS });
+    let sound: { source: AudioBufferSource; buffer: AudioBuffer; at: number } | null = null;
+    if (o.songs.length) {
+      const kind = mp4 ? await getFirstEncodableAudioCodec(['aac', 'mp3', 'opus']) : await getFirstEncodableAudioCodec(['opus', 'vorbis']);
+      if (!kind) throw new Error('This browser cannot put sound in a video. Remove the music, or export a web page instead.');
+      sound = { source: new AudioBufferSource({ codec: kind, bitrate: SOUND_RATE }), buffer: await mixdown(o.songs, seconds, true), at: 0 };
+      output.addAudioTrack(sound.source);
+    }
     await output.start();
     const frames = Math.floor(seconds * FPS);
     let rested = performance.now();
     for (let i = 0; i < frames; i++) {
       if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      // Sound goes in a second at a time, just ahead of the picture.
+      if (sound && i % FPS === 0 && sound.at < sound.buffer.length) { const to = sound.at + sound.buffer.sampleRate; await sound.source.add(slice(sound.buffer, sound.at, to)); sound.at = to; }
       await player.still((i / FPS) * o.speed);
       await source.add(i / FPS, 1 / FPS);
       // Hand the page a moment now and then, or Cancel would never be heard.
@@ -52,7 +86,23 @@ export async function makeVideo(trip: Trip, o: { quality: Quality; shape: Shape;
 const PAGE_MB = 20;
 export const shownCount = (trip: Trip) => trip.stops.reduce((n, s) => n + s.shown.length, 0);
 /** Room for the photos is shared out, so more photos means lighter ones, not a bigger page. */
-export const pageMb = (trip: Trip) => Math.min(PAGE_MB, shownCount(trip) * 0.16) + 5;
+export const pageMb = (trip: Trip, songs: Song[]) => Math.min(PAGE_MB, shownCount(trip) * 0.16) + 5 + songs.reduce((n, s) => n + songBytes(s) * 1.34e-6, 0);
+/** Songs heavier than a decent MP3 are squeezed before going into a page. */
+const heavy = (s: Song) => s.blob.size / Math.max(1, s.duration) > 30_000;
+const songBytes = (s: Song) => (heavy(s) ? (s.duration * SOUND_RATE) / 8 : s.blob.size);
+
+async function squeeze(s: Song): Promise<Blob> {
+  if (!heavy(s)) return s.blob;
+  const mp4 = await getFirstEncodableAudioCodec(['aac']), codec = mp4 ?? await getFirstEncodableAudioCodec(['opus']);
+  if (!codec) return s.blob;
+  const target = new BufferTarget(), output = new Output({ format: mp4 ? new Mp4OutputFormat() : new WebMOutputFormat(), target }), source = new AudioBufferSource({ codec, bitrate: SOUND_RATE });
+  output.addAudioTrack(source);
+  await output.start();
+  await source.add(await mixdown([s], s.duration, false));
+  await output.finalize();
+  return new Blob([target.buffer!], { type: mp4 ? 'audio/mp4' : 'audio/webm' });
+}
+const dataUri = (b: Blob) => new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = () => no(r.error); r.readAsDataURL(b); });
 
 async function shrink(b: Blob, side: number, q: number): Promise<string> {
   const bmp = await createImageBitmap(b), k = Math.min(1, side / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
@@ -63,7 +113,7 @@ async function shrink(b: Blob, side: number, q: number): Promise<string> {
 }
 const text = async (url: string) => { const r = await fetch(url); if (!r.ok) throw new Error('Could not load ' + url); return r.text(); };
 
-export async function makePage(trip: Trip, o: { speed: number; plain: boolean }, progress: Progress, signal: AbortSignal): Promise<Made> {
+export async function makePage(trip: Trip, o: Look, progress: Progress, signal: AbortSignal): Promise<Made> {
   const files: Packed['files'] = {}, names = new Map<Photo, string>();
   const room = (PAGE_MB * 1e6) / Math.max(1, shownCount(trip));
   const jobs: (() => Promise<void>)[] = [];
@@ -79,16 +129,18 @@ export async function makePage(trip: Trip, o: { speed: number; plain: boolean },
     jobs.push(async () => { files['earth/world'] = await shrink(await Earth.source('world'), 4096, 0.72); });
     for (const t of new Set(trip.stops.flatMap(s => tilesFor(s.lat, s.lon)))) jobs.push(async () => { files['earth/' + t] = await shrink(await Earth.source(t), 512, 0.68); });
   }
+  for (const [i, s] of o.songs.entries()) jobs.push(async () => { files['song' + i] = await dataUri(await squeeze(s)); });
   for (const [i, job] of jobs.entries()) { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); await job(); progress(i / jobs.length); }
   const packed: Packed = {
     title: trip.title, speed: o.speed, plain: o.plain, files,
+    songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), music: o.music && { ...o.music, offset: 0 },
     // Two decimals is about a kilometre: enough for a globe, not enough to find a front door.
-    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length),
+    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length),
   };
   const script = await text('./assets/viewer.js'), esc = trip.title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;height:100%;background:#0a1a38;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}#hint{position:fixed;right:14px;top:14px;min-height:44px;padding:8px 16px;font:600 16px system-ui,sans-serif;background:#fff;color:#0b1c33;border:0;border-radius:6px;cursor:pointer;transition:opacity .4s}.quiet{cursor:none}.quiet #hint{opacity:0}</style>
-<canvas aria-label="${esc}"></canvas><button id="hint">Full screen</button>
+<style>html,body{margin:0;height:100%;background:#0a1a38;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}button{position:fixed;right:14px;top:14px;min-height:44px;padding:8px 16px;font:600 16px system-ui,sans-serif;background:#fff;color:#0b1c33;border:0;border-radius:6px;cursor:pointer;transition:opacity .4s}.quiet{cursor:none}.quiet #hint{opacity:0}#sound{top:auto;right:50%;bottom:32px;transform:translateX(50%);background:#d8321b;color:#fff}</style>
+<canvas aria-label="${esc}"></canvas><button id="hint">Full screen</button>${o.songs.length ? '<button id="sound">Play with music</button>' : ''}
 <script type="application/json" id="trip">${JSON.stringify(packed).replace(/</g, '\\u003c')}</script>
 <script>${script.replace(/<\/script/gi, '<\\/script')}</script></html>`;
   return { blob: new Blob([html], { type: 'text/html' }), name: fileName(trip.title, 'html') };

@@ -1,32 +1,27 @@
 import { easeCubicIn, easeCubicInOut, easeCubicOut } from 'd3-ease';
-import { geoGraticule10, geoInterpolate, geoOrthographic, geoPath, geoCentroid, geoDistance } from 'd3-geo';
+import { geoDistance, geoGraticule10, geoInterpolate, geoOrthographic, geoPath } from 'd3-geo';
 import { feature, mesh } from 'topojson-client';
 import { cameraAt, flight, layout, project, stopZooms, type Layout } from './camera';
 import { collage, type Rect } from './collage';
 import { Earth, type Camera } from './earth';
+import { countriesOf, findCountry, loadWorld, type Country, type Shape } from './geography';
+import { MODES, drawVehicle, turns } from './transport';
 import { EARTH_KM, angle, clamp } from './geo';
-import { LEAVE, SETTLE, STAGGER, WEIGHT, segAt, type Seg, type Spread, type Timeline } from './timeline';
-import type { Photo, Stop } from './types';
+import type { Soundtrack } from './soundtrack';
+import { WEIGHT, segAt, type Seg, type Spread, type Timeline } from './timeline';
+import type { Mode, Photo, Stop } from './types';
 
 const RED = '#ff4b33', INK = '#0b1c33';
 const FONT = '"Overpass Variable", "Overpass", system-ui, sans-serif';
-const PLANE = new Path2D('M0-24c2.6 0 3.6 4 3.6 9v8L24 6v5L3.6 5.500 2.900 15l6 4.500V23L0 20.500-9 23v-3.500l6-4.500L-3.600 5.500-24 11V6L-3.600-7v-8c0-5 1-9 3.600-9z');
 
-interface Leg { pts: { lat: number; lon: number; h: number }[] }
-interface Shape { coords: number[][][] | number[][]; c: [number, number]; r: number }
-
+interface Leg { by: Mode; pts: { lat: number; lon: number; h: number }[] }
 function leg(a: Stop, b: Stop): Leg {
-  const at = geoInterpolate([a.lon, a.lat], [b.lon, b.lat]), d = angle(a.lat, a.lon, b.lat, b.lon), top = Math.min(0.13, d * 0.16), n = 72;
-  return { pts: Array.from({ length: n + 1 }, (_, i) => { const p = at(i / n); return { lon: p[0], lat: p[1], h: Math.sin((Math.PI * i) / n) * top }; }) };
+  const at = geoInterpolate([a.lon, a.lat], [b.lon, b.lat]), d = angle(a.lat, a.lon, b.lat, b.lon), by = b.by ?? 'plane', top = by === 'plane' ? Math.min(0.13, d * 0.16) : 0, n = 72;
+  return { by, pts: Array.from({ length: n + 1 }, (_, i) => { const p = at(i / n); return { lon: p[0], lat: p[1], h: Math.sin((Math.PI * i) / n) * top }; }) };
 }
-const bound = (pts: number[][]): Pick<Shape, 'c' | 'r'> => {
-  const c = geoCentroid({ type: 'MultiPoint', coordinates: pts });
-  return { c, r: Math.max(...pts.map(p => geoDistance(c, p as [number, number]))) };
-};
-
 export class Player {
   stops: Stop[] = [];
-  tl: Timeline = { segs: [], dur: 0 };
+  tl: Timeline = { segs: [], dur: 0, beats: [], sync: 0 };
   title = '';
   time = 0;
   playing = false;
@@ -42,7 +37,12 @@ export class Player {
   onLap = () => {};
   onTick = () => {};
 
+  sound: Soundtrack | null = null;
+
   private legs: Leg[] = [];
+  /** Countries, near and far versions, and which one each stop is in. */
+  private near: Country[] = []; private far = new Map<string, Shape[]>();
+  private visits: (Country | null)[] = [];
   private zooms: number[] = [];
   private x: CanvasRenderingContext2D;
   private earth: Earth;
@@ -55,6 +55,7 @@ export class Player {
   private big = new Map<string, ImageBitmap | null>();
   private small = new Map<string, ImageBitmap | null>();
   private borders: Shape[] = []; private land: Shape[] = [];
+  private calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   private bordersLo: any; private landLo: any;
 
   private pending = new Set<Promise<unknown>>();
@@ -69,14 +70,12 @@ export class Player {
       const w = m.default as any;
       this.bordersLo = mesh(w, w.objects.countries, (a, b) => a !== b);
       this.landLo = feature(w, w.objects.land);
+      for (const c of countriesOf(w)) this.far.set(c.id, c.shapes);
       this.draw();
     }));
-    this.wait(import('world-atlas/countries-50m.json').then(m => {
-      const w = m.default as any;
-      this.borders = (mesh(w, w.objects.countries, (a, b) => a !== b) as any).coordinates.map((l: number[][]) => ({ coords: l, ...bound(l) }));
-      const g = feature(w, w.objects.land) as any;
-      const polys = (g.features ?? [g]).flatMap((f: any) => (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates));
-      this.land = polys.map((p: number[][][]) => ({ coords: p, ...bound(p[0]) }));
+    this.wait(loadWorld().then(w => {
+      this.borders = w.borders; this.land = w.land; this.near = w.countries;
+      this.locate();
       this.draw();
     }));
     if (!fixed) requestAnimationFrame(this.frame);
@@ -86,9 +85,20 @@ export class Player {
     this.stops = stops; this.tl = tl; this.title = title;
     this.legs = stops.slice(1).map((s, i) => leg(stops[i], s));
     this.zooms = stopZooms(stops);
+    this.locate();
     this.boxes.clear();
     this.time = Math.min(this.time, tl.dur);
     this.draw();
+  }
+  private locate() { this.visits = this.near.length ? this.stops.map(s => findCountry(this.near, s.lon, s.lat)) : []; }
+  /** 1 on the beat, falling away before the next. */
+  private pulse() {
+    const { beats, sync } = this.tl;
+    if (!sync || this.calm) return 0;
+    let lo = 0, hi = beats.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (beats[m].t <= this.time) lo = m + 1; else hi = m; }
+    const b = beats[lo - 1];
+    return b ? sync * (0.35 + 0.65 * b.energy) * (b.bar ? 1 : 0.7) * Math.exp(-(this.time - b.t) / 0.16) : 0;
   }
   draw() { this.dirty = true; }
   /** Drops the loaded copy of a picture that has been remade. */
@@ -121,10 +131,16 @@ export class Player {
     this.last = now;
     if (this.playing) {
       this.time += dt * (this.mode === 'landing' ? 1 : this.speed);
+      if (this.sound?.on && this.mode === 'trip') {
+        const left = (this.tl.dur - this.time) / this.speed;
+        const ahead = this.sound.follow(this.time / this.speed, this.loop ? 1 : clamp(left / 2.5, 0, 1));
+        if (ahead !== null) this.time = Math.max(0, this.time + clamp(ahead, -0.05, 0.05) * 0.2 * this.speed);
+      }
       if (this.time >= this.tl.dur) { if (this.mode === 'landing') this.time = 0; else if (this.loop) { this.time = 0; this.onLap(); } else { this.time = this.tl.dur; this.playing = false; } }
       this.dirty = true;
       this.onTick();
     }
+    if (!this.playing || this.mode !== 'trip') this.sound?.hold();
     if (this.dirty) { this.dirty = false; this.paint(); }
     requestAnimationFrame(this.frame);
   };
@@ -180,7 +196,7 @@ export class Player {
       // Copied rather than stacked underneath: browsers clip a WebGL layer that sits behind the opaque bar.
       x.drawImage(this.earth.canvas, 0, 0, w, h);
     }
-    this.ground(cam, drawn);
+    this.ground(cam, drawn, seg);
 
     if (this.mode === 'landing') { this.landing(cam); return; }
     const here = seg.kind === 'stop' ? seg.stop : seg.kind === 'fly' ? seg.from : seg.kind === 'intro' ? -1 : this.stops.length - 1;
@@ -188,13 +204,13 @@ export class Player {
     for (let i = 0; i < Math.min(this.legs.length, here); i++) this.route(cam, this.legs[i], 1);
     if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k));
     this.pins(cam, seg, here);
-    if (seg.kind === 'fly') this.plane(cam, this.legs[seg.from], flight(k));
+    if (seg.kind === 'fly') this.vehicle(cam, this.legs[seg.from], flight(k));
     if (seg.kind === 'stop') { this.label(cam, seg); this.photos(cam, seg); }
     if (seg.kind === 'intro') this.words(1 - easeCubicIn(clamp((k - 0.5) / 0.3, 0, 1)), false);
     if (seg.kind === 'outro') this.words(easeCubicOut(clamp((k - 0.35) / 0.3, 0, 1)), true);
   }
 
-  private ground(cam: Camera, drawn: boolean) {
+  private ground(cam: Camera, drawn: boolean, seg: Seg) {
     const x = this.x, { w, h } = this;
     const P = geoOrthographic().clipAngle(90).precision(0.5).rotate([-cam.lon, -cam.lat]).translate([cam.cx, cam.cy]).scale(cam.R).clipExtent([[-2, -2], [w + 2, h + 2]]);
     const G = geoPath(P, x), close = cam.R > 520 && this.borders.length > 0;
@@ -210,13 +226,45 @@ export class Player {
       if (this.landLo) {
         x.beginPath();
         G((close ? { type: 'MultiPolygon', coordinates: this.land.filter(inView).map(s => s.coords) } : this.landLo) as any);
-        x.fillStyle = '#fbf6e6'; x.fill(); x.strokeStyle = '#7fb0bb'; x.lineWidth = 0.8; x.stroke();
+        x.fillStyle = '#d3c8a2'; x.fill(); x.strokeStyle = '#7fb0bb'; x.lineWidth = 0.8; x.stroke();
       }
     }
+    this.visited(G, inView, close, drawn, seg);
     if (this.bordersLo) { x.beginPath(); G(lines()); x.strokeStyle = drawn ? '#b9ae8f' : 'rgba(255,255,255,.34)'; x.lineWidth = drawn ? 0.9 : 0.8; x.stroke(); }
   }
 
+  /** Countries brighten as the plane lands in them, and stay that way. */
+  private visited(G: (o: any) => unknown, inView: (s: Shape) => boolean, close: boolean, drawn: boolean, seg: Seg) {
+    const x = this.x, lit = new Map<Country, number>();
+    const u = this.mode === 'landing' ? (this.time / this.tl.dur) * this.legs.length : 0;
+    this.visits.forEach((c, i) => {
+      if (!c) return;
+      let k = 1;
+      if (this.mode === 'landing') k = clamp((u - i) * 6 + (i ? 0 : 1), 0, 1);
+      else if (seg.kind === 'intro') k = 0;
+      else if (seg.kind === 'fly') k = i <= seg.from ? 1 : 0;
+      else if (seg.kind === 'stop') k = i < seg.stop ? 1 : i === seg.stop ? clamp((this.time - seg.t0) / 0.9, 0, 1) : 0;
+      lit.set(c, Math.max(lit.get(c) ?? 0, k));
+    });
+    x.save();
+    for (const [c, k] of lit) {
+      if (k <= 0) continue;
+      const shapes = ((!close && this.far.get(c.id)) || c.shapes).filter(inView);
+      if (!shapes.length) continue;
+      x.beginPath(); G({ type: 'MultiPolygon', coordinates: shapes.map(s => s.coords) });
+      x.globalAlpha = k;
+      // Screen lifts the dark forests most, so the ground still shows through.
+      if (!drawn) x.globalCompositeOperation = 'screen';
+      x.fillStyle = drawn ? '#fffaf0' : 'rgb(112,106,78)'; x.fill();
+      x.globalCompositeOperation = 'source-over';
+      x.strokeStyle = drawn ? '#8d8260' : 'rgba(255,252,235,.85)'; x.lineWidth = 1.2; x.stroke();
+    }
+    x.restore();
+  }
+
   private route(cam: Camera, l: Leg, k: number) {
+    if (l.by === 'none') return;
+    const { colour, dash } = MODES[l.by];
     const x = this.x, n = l.pts.length - 1, end = k * n;
     const run = (lift: number) => {
       x.beginPath();
@@ -233,10 +281,15 @@ export class Player {
     };
     x.lineCap = x.lineJoin = 'round';
     run(0); x.strokeStyle = 'rgba(5,15,30,.28)'; x.lineWidth = 3; x.stroke();
-    run(1); x.strokeStyle = '#fff'; x.lineWidth = 4.5; x.stroke(); x.strokeStyle = RED; x.lineWidth = 2.6; x.stroke();
+    run(1);
+    // Air is white-edged and high; on the ground a dark edge keeps pale colours clear of pale land.
+    if (l.by === 'plane') { x.strokeStyle = '#fff'; x.lineWidth = 4.5; x.stroke(); } else { x.strokeStyle = 'rgba(8,20,40,.75)'; x.lineWidth = 5.5; x.stroke(); }
+    if (dash) x.setLineDash(dash);
+    x.strokeStyle = colour; x.lineWidth = l.by === 'plane' ? 2.6 : 3; x.stroke(); x.setLineDash([]);
   }
 
-  private plane(cam: Camera, l: Leg, k: number) {
+  private vehicle(cam: Camera, l: Leg, k: number) {
+    if (l.by === 'none') return;
     const x = this.x, n = l.pts.length - 1;
     const at = (u: number) => {
       const f = clamp(u, 0, 1) * n, i = Math.min(n - 1, Math.floor(f)), a = l.pts[i], b = l.pts[i + 1];
@@ -245,14 +298,11 @@ export class Player {
     const c = at(k), p0 = at(k - 0.012), p1 = at(k + 0.012);
     const q = project(cam, c.lat, c.lon, c.h), a = project(cam, p0.lat, p0.lon, p0.h), b = project(cam, p1.lat, p1.lon, p1.h), s = project(cam, c.lat, c.lon);
     if (!q.seen) return;
-    const turn = Math.atan2(b.x - a.x, a.y - b.y), size = (0.35 + 0.75 * Math.sin(Math.PI * clamp(k, 0, 1)) ** 0.5) * clamp(this.w / 900, 0.75, 1.15);
-    const body = (px: number, py: number, k2: number, fill: string) => { x.save(); x.translate(px, py); x.rotate(turn); x.scale(k2, k2); x.fillStyle = fill; x.fill(PLANE); x.restore(); };
-    if (s.seen) body(s.x + 3, s.y + 5, size * 0.85, 'rgba(5,15,30,.35)');
-    x.save(); x.translate(q.x, q.y); x.rotate(turn); x.scale(size, size);
-    x.lineJoin = 'round'; x.strokeStyle = INK; x.lineWidth = 3.4; x.stroke(PLANE); x.fillStyle = '#fff'; x.fill(PLANE);
-    x.fillStyle = RED; x.beginPath(); x.moveTo(0, 7); x.lineTo(1.7, 19); x.lineTo(-1.7, 19); x.fill();
-    x.fillRect(-19, 5.2, 4, 2.6); x.fillRect(15, 5.2, 4, 2.6);
-    x.restore();
+    const fly = l.by === 'plane', turn = turns(l.by) ? Math.atan2(b.x - a.x, a.y - b.y) : 0, away = Math.sin(Math.PI * clamp(k, 0, 1)) ** 0.5;
+    const size = (fly ? 0.35 + 0.75 * away : 0.45 + 0.4 * away) * clamp(this.w / 900, 0.75, 1.15);
+    const put = (px: number, py: number, k2: number) => { x.save(); x.translate(px, py); x.rotate(turn); x.scale(k2, k2); drawVehicle(x, l.by); x.restore(); };
+    if (fly && s.seen) { x.save(); x.globalAlpha = 0.35; x.filter = 'brightness(0)'; put(s.x + 3, s.y + 5, size * 0.8); x.restore(); }
+    put(q.x, q.y, size);
   }
 
   /** Every place visited keeps a small print standing on the globe. */
@@ -276,7 +326,7 @@ export class Player {
     }
     if (now >= 0) {
       const s = this.stops[now], p = project(cam, s.lat, s.lon);
-      x.beginPath(); x.arc(p.x, p.y, 13, 0, 7); x.fillStyle = 'rgba(255,75,51,.28)'; x.fill();
+      x.beginPath(); x.arc(p.x, p.y, 13 + 9 * this.pulse(), 0, 7); x.fillStyle = 'rgba(255,75,51,.28)'; x.fill();
       x.beginPath(); x.arc(p.x, p.y, 6.5, 0, 7); x.fillStyle = RED; x.fill(); x.lineWidth = 2.5; x.strokeStyle = '#fff'; x.stroke();
     }
   }
@@ -298,7 +348,7 @@ export class Player {
   }
 
   private photos(cam: Camera, seg: Extract<Seg, { kind: 'stop' }>) {
-    const stop = this.stops[seg.stop], from = project(cam, stop.lat, stop.lon), { stage } = this.L, gap = this.L.wide ? 7 : 4;
+    const stop = this.stops[seg.stop], from = project(cam, stop.lat, stop.lon), { stage } = this.L, gap = this.L.wide ? 7 : 4, beat = this.pulse();
     for (const s of seg.spreads) {
       const u = this.time - s.t0;
       if (u < 0 || u > s.dur) continue;
@@ -308,9 +358,9 @@ export class Player {
       s.items.forEach(({ photo }, i) => {
         const c = box!.rects[i], r = { x: stage.x + c.x + gap, y: stage.y + c.y + gap, w: c.w - gap * 2, h: c.h - gap * 2 };
         // In from the pin, one after another; back into it together.
-        const enter = easeCubicOut(clamp((u - i * STAGGER) / SETTLE, 0, 1));
-        const leave = easeCubicInOut(clamp((u - (s.dur - LEAVE)) / LEAVE, 0, 1));
-        const k = enter * (1 - leave * 0.92), scale = 0.06 + 0.94 * k;
+        const enter = easeCubicOut(clamp((u - s.enter[i]) / s.settle, 0, 1));
+        const leave = easeCubicInOut(clamp((u - (s.dur - s.leave)) / s.leave, 0, 1));
+        const k = enter * (1 - leave * 0.92), scale = (0.06 + 0.94 * k) * (1 + 0.022 * beat * k);
         const cx = from.x + (r.x + r.w / 2 - from.x) * k, cy = from.y + (r.y + r.h / 2 - from.y) * k - Math.sin(Math.PI * k) * 40;
         const at = { x: cx - (r.w * scale) / 2, y: cy - (r.h * scale) / 2, w: r.w * scale, h: r.h * scale };
         const im = this.load(this.big, photo, photo.view) ?? this.load(this.small, photo, photo.thumb) ?? null;
@@ -379,6 +429,6 @@ export class Player {
       if (p.z < 0.05) continue;
       this.x.beginPath(); this.x.arc(p.x, p.y, 5, 0, 7); this.x.fillStyle = j <= i ? RED : '#fff'; this.x.fill();
     }
-    this.plane(cam, this.legs[i], u - i);
+    this.vehicle(cam, this.legs[i], u - i);
   }
 }

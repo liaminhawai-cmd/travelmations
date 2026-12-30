@@ -1,3 +1,4 @@
+import { leaveOut } from './trip';
 import { $, h, plural } from './dom';
 import { thumbUrl } from './images';
 import type { Trip } from './trip';
@@ -76,7 +77,7 @@ export class Editor {
 
     const shown = new Map(s.shown.map(x => [x.photo.id, x.size])), sel = s.photos.find(p => p.id === host.selected());
     const name = h('input', { id: 'st-name', type: 'text', value: s.name, maxLength: 60, onchange: () => host.change(e => { this.override(e, s, { name: name.value.trim() || undefined }); }) });
-    const set = (keep: boolean) => host.change(e => { this.override(e, s, { include: keep }); });
+    const set = (keep: boolean) => host.change(e => { if (keep) this.override(e, s, { include: true }); else leaveOut(e, s); });
     return h('div', { className: 'place' }, head, h('div', { className: 'inside' },
       on ? h('label', { htmlFor: 'st-name' }, 'Name', name) : null,
       on ? h('p', { className: 'note' }, 'Outlined photos are in the animation. Tap one to resize it or take it out, tap a faded one to add it.') : null,

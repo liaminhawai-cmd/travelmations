@@ -9,9 +9,14 @@ import { askExport } from './exporter';
 import { groupMissing, type Group } from './missing';
 import { loadPlaces, nameFor } from './places';
 import { Player } from './player';
+import { drawRoute } from './route';
+import { loadWorld } from './geography';
+import { MODES } from './transport';
 import { PLACES, samplePhotos } from './sample';
-import { buildTimeline, findPhoto, segAt, settled } from './timeline';
+import { buildTimeline, findPhoto, segAt, settled, type Music, type Timeline } from './timeline';
 import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
+import { AUDIO, DEFAULT_SYNC, drawMusic, readSong, scoreOf, type Song } from './music';
+import { Soundtrack } from './soundtrack';
 import * as store from './store';
 import type { Edits, Photo, Size, Stop } from './types';
 
@@ -20,6 +25,8 @@ let photos: Photo[] = [], edits = fresh(), trip: Trip = buildTrip([], edits);
 let isSample = false, busy = false, lap = 0, skipped = new Set<string>();
 const undos: (() => void)[] = [];
 const player = new Player($('view') as HTMLCanvasElement);
+const sound = (player.sound = new Soundtrack());
+let songs: Song[] = [], listening = '';
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---------- views ----------
@@ -27,7 +34,7 @@ type View = 'home' | 'work' | 'play';
 function view(v: View) {
   document.body.dataset.view = v;
   $('work').hidden = v !== 'work';
-  if (v !== 'play') editing(false);
+  if (v !== 'play') { editing(false); music(false); }
   // Resizing photos needs the processor more than the backdrop does.
   if (v === 'work') player.pause();
   measure();
@@ -40,7 +47,7 @@ function landing() {
   const stops = [...PLACES, PLACES[0]].map((p, i) => ({ ...p, key: 'l' + i, name: '', country: '', dates: '', shown: [], photos: [], density: 0 }) as unknown as Stop);
   player.mode = 'landing';
   player.time = 0;
-  player.set(stops, { segs: [{ kind: 'intro', t0: 0, dur: 63 }], dur: 63 }, '');
+  player.set(stops, { segs: [{ kind: 'intro', t0: 0, dur: 63 }], dur: 63, beats: [], sync: 0 }, '');
   player.time = 13;
   if (calm) player.pause(); else player.play();
   store.countSaved().then(n => { $('resume').hidden = !n; $('resume').textContent = `Carry on with your trip (${plural(n, 'photo')})`; });
@@ -58,19 +65,28 @@ function progress(text: string, k: number) { $('work-text').textContent = text; 
 const openMissing = () => groupMissing(photos).filter(g => !g.photos.every(p => skipped.has(p.id)));
 const missingCount = () => photos.filter(p => p.lat === null || p.t === null).length;
 
+/** The music, as the timeline wants it. */
+const cut = (offset = sound.offset): Music | undefined => (songs.length ? { score: scoreOf(songs), sync: edits.sync ?? DEFAULT_SYNC, speed: edits.speed ?? 1, offset } : undefined);
+/** After the pace changes, the moment that shows what was showing. */
+function samePlace(a: Timeline, b: Timeline, t: number) {
+  const i = a.segs.indexOf(segAt(a, t)), s = a.segs[i], to = b.segs[i];
+  return a.segs.length === b.segs.length && s && to ? to.t0 + Math.min(1, (t - s.t0) / s.dur) * to.dur : Math.min(t, b.dur);
+}
+
 function rebuild() {
   const seg = player.mode === 'trip' && player.tl.dur ? segAt(player.tl, player.time) : null;
   const anchor = player.selected ?? (seg?.kind === 'stop' ? seg.spreads.find(s => player.time < s.t0 + s.dur)?.items[0]?.photo.id : undefined);
   const wasPlaying = player.playing;
   trip = buildTrip(photos, edits, lap);
-  player.speed = edits.speed ?? 1; ($('speed') as HTMLSelectElement).value = String(player.speed);
+  player.speed = edits.speed ?? 1; sound.volume = edits.volume ?? 0.8; ($('speed') as HTMLSelectElement).value = String(player.speed);
   sharpen();
-  const tl = buildTimeline(trip.stops);
+  const old = player.tl, tl = buildTimeline(trip.stops, cut());
   player.mode = 'trip';
   player.set(trip.stops, tl, trip.title);
   const t = anchor ? findPhoto(tl, anchor) : null;
   if (t !== null && !wasPlaying) player.time = t;
-  else if (anchor && player.selected && t === null) player.selected = null;
+  else if (seg && old.dur) player.time = samePlace(old, tl, player.time);
+  if (anchor && player.selected && t === null) player.selected = null;
   drawTrack(); editor.render(); tick(); tools();
   const n = missingCount();
   $('missing').hidden = !n;
@@ -112,7 +128,7 @@ async function add(found: Found[]) {
     view('work'); progress('Reading dates and places', 0);
     const [got] = await Promise.all([
       readPhotos(found, new Set(photos.map(p => p.id)), (n, all) => progress(`Reading dates and places: ${n} of ${all}`, (n / all) * 0.3)),
-      loadPlaces(),
+      loadPlaces(), loadWorld(),
     ]);
     // Dropping the same folder again gives small copies their originals back.
     const again = new Map(photos.filter(p => p.lite && !p.file).map(p => [p.id, p]));
@@ -181,7 +197,7 @@ async function restore() {
 }
 async function resume() {
   view('work'); progress('Opening your trip', 0.5);
-  await loadPlaces();
+  await Promise.all([loadPlaces(), loadWorld()]);
   reset();
   ({ photos, edits } = await restore());
   view('play'); rebuild();
@@ -189,7 +205,7 @@ async function resume() {
 }
 async function sample() {
   view('work'); progress('Drawing a sample trip', 0.4);
-  const [s] = await Promise.all([samplePhotos(), loadPlaces()]);
+  const [s] = await Promise.all([samplePhotos(), loadPlaces(), loadWorld()]);
   reset();
   photos = s; isSample = true;
   view('play'); rebuild(); begin();
@@ -263,10 +279,11 @@ const editor = new Editor({
     editor.render(); tools();
   },
   details, fixMissing: () => fixMissing(() => {}), close: () => editing(false),
-  startOver: () => { reset(); store.clear().then(() => view('home')); },
+  startOver: () => { reset(); songs = []; sound.set([]); store.clear().then(() => view('home')); },
   plain: on => { if (on !== undefined) { player.plain = on; player.draw(); } return player.plain; },
 });
 function editing(on: boolean) {
+  if (on) music(false);
   $('panel').hidden = !on;
   document.body.classList.toggle('editing', on);
   $('edit').setAttribute('aria-expanded', String(on));
@@ -325,7 +342,7 @@ function tick() {
   if (player.mode !== 'trip' || !player.tl.dur) return;
   $('head').style.left = (player.time / player.tl.dur) * 100 + '%';
   const seg = segAt(player.tl, player.time), i = seg.kind === 'stop' ? seg.stop : -1;
-  const label = seg.kind === 'stop' ? trip.stops[i].name : seg.kind === 'fly' ? `Flying to ${trip.stops[seg.to].name}` : trip.title;
+  const label = seg.kind === 'stop' ? trip.stops[i].name : seg.kind === 'fly' ? `${MODES[trip.stops[seg.to].by].verb} ${trip.stops[seg.to].name}` : trip.title;
   $('play').textContent = player.playing ? 'Pause' : player.time >= player.tl.dur - 0.05 ? 'Replay' : 'Play';
   if ($('now').textContent !== label) $('now').textContent = label;
   const track = $('track');
@@ -385,7 +402,42 @@ player.onTick = tick;
   c.addEventListener('wheel', e => { if (!live()) return; e.preventDefault(); if (player.playing) player.pause(); player.selected = null; $('tools').hidden = true; player.spin(0, 0, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
 }
 
+// ---------- music ----------
+function music(on: boolean) {
+  if (on) editing(false);
+  $('music').hidden = !on;
+  $('music').style.bottom = $('bar').offsetHeight + 12 + 'px';
+  $('tunes').setAttribute('aria-expanded', String(on));
+  drawMusic($('music'), tuner);
+}
+function newSongs() { sound.set(songs); store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); }
+const tuner = {
+  songs: () => songs, sync: () => edits.sync ?? DEFAULT_SYNC, volume: () => sound.volume, busy: () => listening,
+  pick: () => $('songs').click(),
+  remove: (s: Song) => { songs = songs.filter(o => o !== s); newSongs(); },
+  feel: (s: Song) => { s.feel = s.feel === 1 ? 2 : s.feel === 2 ? 0.5 : 1; store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); },
+  setSync: (v: number) => { edits.sync = v; save(); rebuild(); },
+  setVolume: (v: number) => { sound.volume = v; edits.volume = v; save(); },
+  close: () => { music(false); $('tunes').focus(); },
+};
+async function addSongs(list: File[]) {
+  if (listening) return;
+  let added = 0;
+  for (const f of list) {
+    listening = `Finding the beat in ${f.name}`; drawMusic($('music'), tuner);
+    try { songs = [...songs, await readSong(f)]; added++; } catch (e) { toast(e instanceof Error ? e.message : 'That song could not be opened.', 9000); }
+  }
+  listening = '';
+  if (added) { newSongs(); if (document.body.dataset.view === 'play' && !player.playing && !calm) player.play(); } else drawMusic($('music'), tuner);
+  if (added && document.body.dataset.view === 'home') toast(`${plural(added, 'song')} ready. Now add your photos.`);
+}
+store.loadSongs().then(s => { if (s.length && !songs.length) { songs = s; sound.set(s); if (player.mode === 'trip') rebuild(); drawMusic($('music'), tuner); } });
+// A blocked sound gets another go at the next tap.
+for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => sound.retry(), true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) sound.hold(); });
+
 // ---------- buttons, drops, keys ----------
+$('songs').onchange = () => { const i = $('songs') as HTMLInputElement, f = [...i.files!]; i.value = ''; if (f.length) addSongs(f); };
 const files = $('files') as HTMLInputElement, folder = $('folder') as HTMLInputElement;
 for (const input of [files, folder]) input.addEventListener('change', () => { const f = fromInput(input.files!); input.value = ''; if (f.length) add(f); });
 if (!('webkitdirectory' in folder)) $('pick-folder').hidden = true;
@@ -398,15 +450,17 @@ $('play').onclick = () => { player.toggle(); tools(); };
 $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
-$('export').onclick = () => { player.pause(); askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain }); };
-$('speed').onchange = () => { const v = +($('speed') as HTMLSelectElement).value; edits.speed = v === 1 ? undefined : v; player.speed = v; save(); };
+$('export').onclick = () => { player.pause(); music(false); askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, songs, music: cut(0) }); };
+$('speed').onchange = () => { const v = +($('speed') as HTMLSelectElement).value; edits.speed = v === 1 ? undefined : v; player.speed = v; save(); if (songs.length) rebuild(); };
+$('way').onclick = () => { const going = player.playing; music(false); editing(false); player.pause(); tools(); drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (going) player.play(); tools(); } }); };
+$('tunes').onclick = () => music(!!$('music').hidden);
 
 let depth = 0;
 const carries = (e: DragEvent) => e.dataTransfer?.types.includes('Files');
 addEventListener('dragenter', e => { if (carries(e)) { depth++; $('over').hidden = false; } });
 addEventListener('dragleave', e => { if (carries(e) && --depth <= 0) { depth = 0; $('over').hidden = true; } });
 addEventListener('dragover', e => { if (carries(e)) e.preventDefault(); });
-addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); add(await fromDrop(e.dataTransfer!)); });
+addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); const got = await fromDrop(e.dataTransfer!), tunes = got.filter(f => AUDIO.test(f.path)); if (tunes.length && tunes.length === got.length) addSongs(tunes.map(f => f.file)); else add(got); });
 
 addEventListener('keydown', e => {
   if (document.body.dataset.view !== 'play' || document.querySelector('dialog[open]')) return;
@@ -425,7 +479,7 @@ function saver(on: boolean) {
   if (on === saving) return;
   saving = on; player.loop = on;
   if (on) {
-    editing(false);
+    editing(false); music(false);
     document.documentElement.requestFullscreen?.().catch(() => {});
     stayAwake();
     document.body.classList.add('quiet'); measure();
@@ -434,11 +488,17 @@ function saver(on: boolean) {
     lock?.release(); lock = null;
     if (document.fullscreenElement) document.exitFullscreen();
     document.body.classList.remove('quiet'); measure();
-    if (lap) { lap = 0; player.pause(); rebuild(); }
+    if (lap) { lap = 0; sound.offset = 0; player.pause(); rebuild(); }
   }
   $('full').textContent = on ? 'Exit screensaver' : 'Screensaver';
 }
-player.onLap = () => { lap++; rebuild(); };
+player.onLap = () => {
+  lap++;
+  // The song carries on, and the next lap is cut to wherever it has got to.
+  if (songs.length) sound.offset = (sound.offset + player.tl.dur / player.speed) % scoreOf(songs).length;
+  rebuild();
+  player.time = 0;
+};
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && saving) saver(false); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && saving) stayAwake(); });
 

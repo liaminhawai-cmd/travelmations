@@ -1,3 +1,4 @@
+export type Mode = 'plane' | 'car' | 'train' | 'bus' | 'ferry' | 'bike' | 'walk' | 'none';
 export type Precision = 'exact' | 'day' | 'month' | 'year';
 /** Where a detail came from. "nearby" is a guess from another photo taken close in time. */
 export type Source = 'exif' | 'sidecar' | 'filename' | 'nearby' | 'user';
@@ -40,6 +41,15 @@ export interface Edits {
   target?: number;
   /** Playback rate: 1 is normal. */
   speed?: number;
+  /** How closely photos follow the music, 0 to 1. */
+  sync?: number;
+  volume?: number;
+  /** Km within which photos are one stop, if not automatic. */
+  reach?: number;
+  /** Transport to the stop holding this photo. */
+  legs?: Record<string, Mode>;
+  /** The stop holding this photo belongs with the one before, if that holds the photo named. */
+  joins?: Record<string, string>;
   pick: Record<string, boolean>;
   size: Record<string, Size>;
   /** Keyed by a photo id: applies to whichever stop holds that photo. */
@@ -60,4 +70,7 @@ export interface Stop extends Visit {
   country: string;
   dates: string;
   shown: { photo: Photo; size: Size }[];
+  /** How you got here from the stop before, and whether that is only a guess. */
+  by: Mode;
+  guessed: boolean;
 }

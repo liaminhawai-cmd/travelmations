@@ -43,15 +43,16 @@ export function search(query: string, cc = '', limit = 7): Place[] {
 }
 
 /** A name a traveller would use: a well-known city beats the suburb a kilometre closer. */
-export function nameFor(lat: number, lon: number): { name: string; country: string } {
+/** `within` is how wide the stop is: the wider, the more it is named for the big town rather than the suburb in the middle. */
+export function nameFor(lat: number, lon: number, within = 0): { name: string; country: string } {
   let best: Place | null = null, bestScore = 0, nearest: Place | null = null, nearestKm = Infinity;
   const latWindow = 4;
   for (const p of places) {
     if (Math.abs(p.lat - lat) > latWindow) continue;
     const d = km({ lat, lon }, p);
     if (d < nearestKm) { nearestKm = d; nearest = p; }
-    if (d > 30) continue;
-    const score = Math.sqrt(p.pop) / (1 + (d / 6) ** 2);
+    if (d > Math.max(30, within)) continue;
+    const score = Math.sqrt(p.pop) / (1 + (d / Math.max(6, within / 3)) ** 2);
     if (score > bestScore) { bestScore = score; best = p; }
   }
   if (best) return { name: best.name, country: countryName(best.cc) };

@@ -1,5 +1,6 @@
 import { HOUR, dateRange, slack } from './dates';
 import { centre, clamp, km } from './geo';
+import { guessMode } from './transport';
 import { nameFor } from './places';
 import type { Edits, Photo, Size, Stop, Visit } from './types';
 
@@ -87,6 +88,20 @@ function joinNeighbours(visits: Visit[], R: number): Visit[] {
   return out;
 }
 
+/** Joins the stops the user grouped by hand, however far apart they are. */
+function joinAsked(visits: Visit[], joins: Record<string, string>): Visit[] {
+  const out: Visit[] = [];
+  for (const v of visits) {
+    const last = out.at(-1);
+    if (last && v.photos.some(p => joins[p.id] && last.photos.some(q => q.id === joins[p.id]))) {
+      // The pin and the name stay with the bigger of the two, not some paddock halfway between.
+      const big = v.density > last.density ? v : last;
+      out[out.length - 1] = { ...visit([...last.photos, ...v.photos] as Placed[]), lat: big.lat, lon: big.lon };
+    } else out.push(v);
+  }
+  return out;
+}
+
 const hamming = (a: string, b: string) => {
   let n = 0;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
@@ -112,7 +127,7 @@ export function pickDefaults(photos: Photo[], lap = 0): Photo[] {
 
 function makeStop(v: Visit, edits: Edits, lap: number): Stop {
   const override = v.photos.map(p => edits.stops[p.id]).find(o => o?.name !== undefined);
-  const auto = nameFor(v.lat, v.lon);
+  const auto = nameFor(v.lat, v.lon, edits.reach);
   // A name the user typed for the place wins over the nearest town.
   const typed = v.photos.find(p => p.placeName)?.placeName?.split(', ');
   const auto2 = typed ? { name: typed[0], country: typed.length > 1 ? typed.at(-1)! : '' } : auto;
@@ -123,12 +138,18 @@ function makeStop(v: Visit, edits: Edits, lap: number): Stop {
   const rough = v.photos.reduce((m, p) => (slack[p.precision] < slack[m] ? p.precision : m), first.precision);
   return {
     ...v,
-    key: first.id,
+    key: first.id, by: 'plane', guessed: true,
     name: override?.name || auto2.name,
     country: auto2.country,
     dates: dateRange(first.wall!, last.wall!, rough),
     shown: chosen.map(photo => ({ photo, size: edits.size[photo.id] ?? ((photo === best ? 3 : 2) as Size) })),
   };
+}
+
+/** Takes a stop out, and with it anything grouped into it. */
+export function leaveOut(e: Edits, s: Stop) {
+  for (const p of s.photos) if (e.stops[p.id]) delete e.stops[p.id].include;
+  for (const id of [s.key, ...s.photos.map(p => p.id).filter(id => e.joins?.[id])]) e.stops[id] = { ...e.stops[id], include: false };
 }
 
 export interface Trip { stops: Stop[]; quiet: Stop[]; total: number; autoTarget: number; maxTarget: number; from: number; to: number; title: string }
@@ -140,7 +161,7 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   const walls = placed.map(p => p.wall).sort((a, b) => a - b);
   const from = walls[0] ?? 0, to = walls.at(-1) ?? 0;
   const inRange = placed.filter(p => p.wall >= (edits.from ?? -Infinity) && p.wall <= (edits.to ?? Infinity));
-  const R = inRange.length ? reach(inRange) : 1;
+  const R = edits.reach ?? (inRange.length ? reach(inRange) : 1);
   const raw = joinNeighbours(findVisits(inRange, R), R);
 
   // Passing places first: a couple of frames from a train window is not a stop, unless that is all there is.
@@ -153,11 +174,19 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   const want = edits.target ?? autoTarget;
   const ranked = [...pool].sort((a, b) => +forced(b) - +forced(a) || b.density - a.density);
   const keep = new Set(ranked.slice(0, Math.max(want, ranked.filter(forced).length)).filter(v => !banned(v)));
-  const kept = joinNeighbours(pool.filter(v => keep.has(v)), R);
+  const kept = joinAsked(joinNeighbours(pool.filter(v => keep.has(v)), R), edits.joins ?? {});
   const used = new Set(kept.flatMap(v => v.photos));
   const quiet = raw.filter(v => !v.photos.every(p => used.has(p)));
 
   const stops = kept.map(v => makeStop(v, edits, lap)).filter(s => s.shown.length);
+  stops.forEach((s, i) => {
+    if (!i) return;
+    // A choice made for a stop now inside a bigger one must not take over the bigger one's journey.
+    const near = s.photos.find(p => edits.legs?.[p.id] && p.t! - s.photos[0].t! < 2 * HOUR);
+    const chosen = near && edits.legs![near.id], from = stops[i - 1];
+    s.by = chosen ?? guessMode(from, s, !!from.country && !!s.country && from.country !== s.country);
+    s.guessed = !chosen;
+  });
   // A stop with every photo switched off still has to be reachable in the editor.
   const empty = kept.map(v => makeStop(v, edits, lap)).filter(s => !s.shown.length);
   return {

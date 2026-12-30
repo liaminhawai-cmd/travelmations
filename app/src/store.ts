@@ -1,3 +1,4 @@
+import type { Song } from './music';
 import type { Edits, Photo } from './types';
 
 // Keeps the trip in this browser. Everything still works, minus the remembering, if storage is refused.
@@ -34,5 +35,7 @@ export async function load(): Promise<{ photos: Photo[]; edits: Edits | null }> 
     return { photos: (await tx<Photo[]>('photos', 'readonly', s => s.getAll())) ?? [], edits: (await tx<Edits>('meta', 'readonly', s => s.get('edits'))) ?? null };
   } catch { return { photos: [], edits: null }; }
 }
+export const saveSongs = (songs: Song[]) => guard(tx('meta', 'readwrite', s => { s.put(songs, 'songs'); }));
+export async function loadSongs(): Promise<Song[]> { try { return (await tx<Song[]>('meta', 'readonly', s => s.get('songs'))) ?? []; } catch { return []; } }
 export async function countSaved() { try { return (await tx<number>('photos', 'readonly', s => s.count())) ?? 0; } catch { return 0; } }
 export const clear = () => guard(Promise.all([tx('photos', 'readwrite', s => { s.clear(); }), tx('meta', 'readwrite', s => { s.clear(); })]));

@@ -1,5 +1,5 @@
 import { h, plural } from './dom';
-import { makePage, makeVideo, pageMb, shownCount, type Made } from './export';
+import { makePage, makeVideo, pageMb, shownCount, type Look, type Made } from './export';
 import { QUALITY, frameSize, plan, type Quality, type Shape } from './presets';
 import { buildTimeline } from './timeline';
 import type { Trip } from './trip';
@@ -7,8 +7,8 @@ import type { Trip } from './trip';
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 const mb = (n: number) => (n < 1 ? 'under 1 MB' : `about ${Math.round(n)} MB`);
 
-export function askExport(dialog: HTMLDialogElement, o: { trip: Trip; speed: number; plain: boolean }) {
-  const { trip } = o, seconds = buildTimeline(trip.stops).dur / o.speed;
+export function askExport(dialog: HTMLDialogElement, o: Look & { trip: Trip }) {
+  const { trip } = o, seconds = buildTimeline(trip.stops, o.music).dur / o.speed;
   const stop = new AbortController();
   dialog.oncancel = () => stop.abort();
   const close = () => { stop.abort(); dialog.close(); };
@@ -16,11 +16,12 @@ export function askExport(dialog: HTMLDialogElement, o: { trip: Trip; speed: num
   const shape = h('select', { id: 'out-shape' }, h('option', { value: 'wide' }, 'Wide, for TVs and computers'), h('option', { value: 'tall' }, 'Tall, for phones'), h('option', { value: 'square' }, 'Square'));
   const form = h('form', { method: 'dialog', onsubmit: (e: Event) => { e.preventDefault(); run((form.elements.namedItem('kind') as RadioNodeList).value); } },
     h('h2', { id: 'out-title' }, 'Export'),
-    h('p', { className: 'note' }, `Runs ${clock(seconds)} at ${o.speed}× with ${plural(shownCount(trip), 'photo')}. Only photos in the animation go in, so the size stays the same however many you loaded.`),
-    h('fieldset', {}, h('legend', {}, 'Video'), h('div', { className: 'pick' }, (Object.keys(QUALITY) as Quality[]).map(q => option(q, QUALITY[q].label, mb(plan(seconds, q).mb), q === 'standard'))),
+    h('p', { className: 'note' }, `Runs ${clock(seconds)} at ${o.speed}× with ${plural(shownCount(trip), 'photo')}${o.songs.length ? ' and your music' : ''}. Only photos in the animation go in, so the size stays the same however many you loaded.`),
+    o.songs.length > 0 && h('p', { className: 'note' }, 'If you post it online, sites like YouTube and Instagram may mute or block songs you do not hold the rights to.'),
+    h('fieldset', {}, h('legend', {}, 'Video'), h('div', { className: 'pick' }, (Object.keys(QUALITY) as Quality[]).map(q => option(q, QUALITY[q].label, mb(plan(seconds, q, o.songs.length > 0).mb), q === 'standard'))),
       h('label', { htmlFor: 'out-shape' }, 'Shape', shape),
       h('p', { className: 'note' }, 'Plays on TVs, phones and in slideshows. Photos are kept at 1440 pixels, so 4K mostly sharpens the globe and text.')),
-    h('fieldset', {}, h('legend', {}, 'Web page'), h('div', { className: 'pick' }, option('page', 'One file that loops for ever', 'up to ' + Math.ceil(pageMb(trip)) + ' MB')),
+    h('fieldset', {}, h('legend', {}, 'Web page'), h('div', { className: 'pick' }, option('page', 'One file that loops for ever', 'up to ' + Math.ceil(pageMb(trip, o.songs)) + ' MB')),
       h('p', { className: 'note' }, 'Opens in any computer browser, with no internet needed. Sharp at every screen size. Anyone you send it to can see the place names and dates.')),
     h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: close }, 'Cancel'), h('button', { type: 'submit', className: 'main', id: 'out-go' }, 'Make the file')));
 
@@ -34,7 +35,7 @@ export function askExport(dialog: HTMLDialogElement, o: { trip: Trip; speed: num
     };
     let body: (Node | null)[];
     try {
-      const made: Made = kind === 'page' ? await makePage(trip, o, progress, stop.signal) : await makeVideo(trip, { quality: kind as Quality, shape: shape.value as Shape, speed: o.speed, plain: o.plain }, progress, stop.signal);
+      const made: Made = kind === 'page' ? await makePage(trip, o, progress, stop.signal) : await makeVideo(trip, { ...o, quality: kind as Quality, shape: shape.value as Shape }, progress, stop.signal);
       const url = URL.createObjectURL(made.blob), link = h('a', { href: url, download: made.name, id: 'out-link' }, 'Save it again');
       dialog.addEventListener('close', () => setTimeout(() => URL.revokeObjectURL(url), 60_000), { once: true });
       const { width, height } = frameSize((kind === 'page' ? 'small' : kind) as Quality, shape.value as Shape);
