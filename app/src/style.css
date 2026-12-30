@@ -44,6 +44,7 @@ body[data-view=home] #bar, body[data-view=work] #bar { display: none; }
 body[data-view=play] #home, body[data-view=work] #home { display: none; }
 body.quiet #bar { transform: translateY(100%); }
 body.quiet { cursor: none; }
+.keys button { white-space: nowrap; }
 .keys { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .keys #play { min-width: 88px; }
 #now { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -167,11 +168,13 @@ dialog header h2 { flex: 1; }
   .keys #play { min-width: 74px; }
   .four { grid-template-columns: 1fr 1fr; }
 }
-@media (max-width: 620px) {
+@media (max-width: 1240px) {
   /* One row that slides sideways, so the buttons do not take over the screen. */
   .keys { overflow-x: auto; margin-inline: -16px; padding: 3px 16px; scrollbar-width: none; }
   #now { display: none; }
   .keys > * { flex: none; }
+}
+@media (max-width: 620px) {
   .keys button { font-size: 15px; }
   body.editing #now, body.editing #add, body.editing #feel, body.editing #full, body.editing #tunes, body.editing #way, body.editing #export { display: none; }
   .two { grid-template-columns: 1fr; }
@@ -192,3 +195,4 @@ button[aria-pressed=true]#simple, button[aria-pressed=true]#unfold { background:
 .pace { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .pace select { width: auto; }
 @media (max-width: 620px) { #tune { max-height: 46%; } }
+.song .pace { grid-column: 1 / -1; }

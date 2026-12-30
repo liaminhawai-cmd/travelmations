@@ -1,7 +1,7 @@
-import { atFeel, join, type Analysis, type Score } from './beats';
+import { atFeel, join, type Analysis, type Plan, type Score } from './beats';
 import { h } from './dom';
 
-export interface Song extends Analysis { name: string; blob: Blob; feel: 0.5 | 1 | 2 }
+export interface Song extends Analysis { name: string; blob: Blob; feel: 0.5 | 1 | 2; /** Times in a row. 0 is without end. */ plays?: number }
 export const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|aiff?|weba)$/i;
 const RATE = 22050, LONGEST = 30 * 60;
 
@@ -32,7 +32,20 @@ export async function readSong(file: File): Promise<Song> {
   for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) x[i] += d[i] / buf.numberOfChannels; }
   return { ...(await analyseAside(x)), name, blob: new Blob([file], { type: file.type }), feel: 1 };
 }
-export const scoreOf = (songs: Song[]): Score => join(songs.map(s => ({ duration: s.duration, beats: atFeel(s, s.feel) })));
+/** What plays when. `stop` means silence after the last song, rather than starting again. A song by itself with a number set just plays that often. */
+export function planOf(songs: Song[], stop?: boolean): Plan {
+  const order: number[] = [];
+  for (const [i, s] of songs.entries()) {
+    if (s.plays === 0) { order.push(i); return { order, back: order.length - 1 }; }
+    for (let k = 0; k < (s.plays ?? 1); k++) order.push(i);
+  }
+  return { order, back: stop || (songs.length === 1 && order.length > 1) ? null : 0 };
+}
+export function scoreOf(songs: Song[], stop?: boolean): Score {
+  const { order, back } = planOf(songs, stop), part = songs.map(s => ({ duration: s.duration, beats: atFeel(s, s.feel) }));
+  return { ...join(order.map(i => part[i])), back: back && order.slice(0, back).reduce((t, i) => t + songs[i].duration, 0) };
+}
+const TIMES = [1, 2, 3, 4, 5, 10];
 
 export const DEFAULT_SYNC = 0.5;
 export function syncWords(v: number): [string, string] {
@@ -43,7 +56,7 @@ export function syncWords(v: number): [string, string] {
   return ['Dynamic', 'Fast cuts, doubled up when the song is loud.'];
 }
 
-export interface MusicHost { songs(): Song[]; sync(): number; volume(): number; busy(): string; pick(): void; remove(s: Song): void; feel(s: Song): void; setSync(v: number): void; setVolume(v: number): void; close(): void }
+export interface MusicHost { songs(): Song[]; sync(): number; volume(): number; busy(): string; pick(): void; remove(s: Song): void; feel(s: Song): void; stop(): boolean; repeat(s: Song, times: number): void; setStop(on: boolean): void; setSync(v: number): void; setVolume(v: number): void; close(): void }
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
 export function drawMusic(panel: HTMLElement, host: MusicHost) {
@@ -54,13 +67,20 @@ export function drawMusic(panel: HTMLElement, host: MusicHost) {
     oninput: () => { const [w, a] = syncWords(+slide.value / 100); name.textContent = w; note.textContent = a; slide.setAttribute('aria-valuetext', w); },
     onchange: () => host.setSync(+slide.value / 100) });
   const vol = h('input', { id: 'mu-vol', type: 'range', min: '0', max: '100', step: '5', value: String(Math.round(host.volume() * 100)), oninput: () => host.setVolume(+vol.value / 100) });
+  const lone = songs.length === 1, endless = songs.findIndex(s => s.plays === 0);
+  /** One song by itself: once, so many times, or without end. */
+  const count = (s: Song) => (s.plays === 0 || (lone && (s.plays ?? 1) === 1 && !host.stop()) ? 0 : s.plays ?? 1);
+  const times = (s: Song, i: number) => h('label', { className: 'pace', htmlFor: `mu-times${i}` }, 'Play it',
+    h('select', { id: `mu-times${i}`, onchange: (e: Event) => host.repeat(s, +(e.target as HTMLSelectElement).value) }, [...TIMES, 0].map(n => h('option', { value: String(n), selected: n === count(s) }, n === 0 ? '∞ Non-stop' : n === 1 ? 'Once' : `${n} times`))));
   const next = { 1: 'Count double', 2: 'Count half', 0.5: 'Count normal' } as Record<number, string>;
   panel.replaceChildren(...([
     h('header', {}, h('h2', {}, 'Music'), h('button', { id: 'mu-close', onclick: host.close }, 'Done')),
     ...songs.map((s, i) => h('div', { className: 'song' }, h('div', {}, h('b', {}, s.name), h('span', {}, `${clock(s.duration)}, ${Math.round(s.bpm * s.feel)} beats a minute`)),
       h('button', { id: `mu-feel${i}`, title: 'If the photos feel twice too fast or too slow for this song', onclick: () => host.feel(s) }, next[s.feel]),
-      h('button', { id: `mu-out${i}`, 'aria-label': `Remove ${s.name}`, onclick: () => host.remove(s) }, 'Remove'))),
-    songs.length ? null : h('p', { className: 'note' }, 'Add your own songs and the photos will land on the beat. Several songs play one after another, and go round again if the trip is longer.'),
+      h('button', { id: `mu-out${i}`, 'aria-label': `Remove ${s.name}`, onclick: () => host.remove(s) }, 'Remove'), times(s, i))),
+    songs.length > 1 && endless < 0 ? h('label', { className: 'pace', htmlFor: 'mu-end' }, 'After the last song', h('select', { id: 'mu-end', onchange: (e: Event) => host.setStop((e.target as HTMLSelectElement).value === 'stop') }, h('option', { value: 'again', selected: !host.stop() }, 'Start again'), h('option', { value: 'stop', selected: host.stop() }, 'Silence'))) : null,
+    endless >= 0 && endless < songs.length - 1 ? h('p', { className: 'note' }, `${songs[endless].name} never ends, so the songs after it will not play.`) : null,
+    songs.length ? null : h('p', { className: 'note' }, 'Add your own songs and the photos will land on the beat. Several songs play one after another. You can choose how many times each one plays.'),
     h('button', { id: 'mu-add', className: songs.length ? '' : 'main', disabled: host.busy() !== '', onclick: host.pick }, host.busy() || (songs.length ? 'Add another song' : 'Choose songs')),
     songs.length ? h('div', {}, h('label', { htmlFor: 'mu-sync' }, 'Follow the beat: ', name), slide, h('div', { className: 'ends' }, h('span', {}, 'Off'), h('span', {}, 'Peaceful'), h('span', {}, 'Dynamic')), note) : null,
     songs.length ? h('label', { htmlFor: 'mu-vol' }, 'Volume', vol) : null,

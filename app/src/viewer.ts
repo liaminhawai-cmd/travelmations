@@ -3,13 +3,14 @@ import { Earth } from './earth';
 import { Player } from './player';
 import { buildTimeline } from './timeline';
 import { Soundtrack } from './soundtrack';
+import type { Plan } from './beats';
 import type { Music } from './timeline';
 import type { Tune } from './tune';
 import type { Mode, Photo, Size, Stop } from './types';
 
 export interface Packed {
   title: string; speed: number; plain: boolean; unfold?: boolean; quick?: boolean; tune?: Tune;
-  songs: { file: string; duration: number }[]; music?: Music;
+  songs: { file: string; duration: number }[]; plan: Plan; music?: Music;
   /** Pictures, songs and map tiles by name, as data: addresses. */
   files: Record<string, string>;
   /** Outlines of the states and towns visited. */
@@ -37,11 +38,10 @@ player.plain = trip.plain; player.speed = trip.speed; player.loop = true;
 player.set(stops, buildTimeline(stops, trip.music, trip), trip.title);
 if (trip.songs.length) {
   const sound = new Soundtrack(), button = document.getElementById('sound')!;
-  sound.set(trip.songs.map(s => ({ blob: blob(trip.files[s.file]), duration: s.duration })));
+  sound.set(trip.songs.map(s => ({ blob: blob(trip.files[s.file]), duration: s.duration })), trip.plan);
   player.sound = sound;
-  const total = trip.songs.reduce((n, s) => n + s.duration, 0);
   // The song carries on round the loop, and the next lap is cut to wherever it has got to.
-  player.onLap = () => { sound.offset = (sound.offset + player.tl.dur / trip.speed) % total; player.set(stops, buildTimeline(stops, trip.music && { ...trip.music, offset: sound.offset }, trip), trip.title); };
+  player.onLap = () => { sound.offset = trip.plan.back === null ? 0 : sound.at(sound.offset + player.tl.dur / trip.speed) ?? 0; player.set(stops, buildTimeline(stops, trip.music && { ...trip.music, offset: sound.offset }, trip), trip.title); };
   const check = () => { button.hidden = !sound.blocked; };
   setInterval(check, 400); check();
   addEventListener('pointerdown', () => { if (sound.blocked) { sound.retry(); setTimeout(check, 50); } });

@@ -74,7 +74,10 @@ void main(){
 interface Patch { tex: WebGLTexture; x: number; y: number; ready: number }
 
 export class Earth {
-  private gl: WebGL2RenderingContext | null;
+  private gl: WebGL2RenderingContext | null = null;
+  private over = false; private tries = 0; private timer = 0;
+  /** Older graphics may manage the globe but not laying it out flat. */
+  canFlat = true;
   private u: Record<string, WebGLUniformLocation | null> = {};
   private world: WebGLTexture | null = null;
   private patches = new Map<string, Patch>();
@@ -85,14 +88,29 @@ export class Earth {
   /** Where the imagery comes from. The exported page swaps in its own copies. */
   static source = (name: string): Promise<Blob> => fetch(`./earth/${name}.jpg`).then(r => (r.ok ? r.blob() : Promise.reject(new Error(name))));
 
-  constructor(readonly canvas: HTMLCanvasElement, private changed: () => void, private fade = true) {
+  constructor(public canvas: HTMLCanvasElement, private changed: () => void, private fade = true) { this.start(); }
+
+  /** Graphics cards drop their work when they run short or the device sleeps. Starts afresh, a few times over. */
+  private revive() {
+    const wait = [300, 1500, 5000, 15000][this.tries++];
+    if (this.over || wait === undefined) return;
+    clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => { this.canvas = document.createElement('canvas'); this.start(); }, wait);
+  }
+  /** Has another go now, if it is not running. */
+  again() { if (!this.ok && !this.over) { this.tries = 0; this.revive(); } }
+
+  private start() {
+    const canvas = this.canvas;
+    this.patches.clear(); this.world = null; this.ok = false;
     const gl = (this.gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' }));
-    if (!gl) return;
+    if (!gl) { this.revive(); return; }
     const prog = gl.createProgram()!;
     for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]] as const) {
-      const s = gl.createShader(type)!;
-      gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(s)); return; }
+      const build = (code: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, code); gl.compileShader(s); if (gl.getShaderParameter(s, gl.COMPILE_STATUS)) return s; console.warn(gl.getShaderInfoLog(s)); return null; };
+      let s = build(src);
+      if (!s && src === FRAG && !gl.isContextLost()) { this.canFlat = false; s = build(FRAG.replace(/  if\(a>\.001\)\{\n[\s\S]*?\n  \} else if/, '  if')); }
+      if (!s) { this.revive(); return; }
       gl.attachShader(prog, s);
     }
     gl.linkProgram(prog); gl.useProgram(prog);
@@ -101,8 +119,14 @@ export class Earth {
     const loc = gl.getAttribLocation(prog, 'p');
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     for (const n of ['size', 'centre', 'R', 'flat_', 'view', 'world', 'near0', 'near1', 'box0', 'box1', 'mixN']) this.u[n] = gl.getUniformLocation(prog, n);
-    canvas.addEventListener('webglcontextlost', () => { this.ok = false; this.changed(); });
-    this.fetchImage('world').then(b => { if (b) { this.world = this.texture(b); b.close(); this.ok = true; this.changed(); } });
+    canvas.addEventListener('webglcontextlost', () => { if (canvas !== this.canvas || this.over) return; this.ok = false; this.patches.clear(); this.changed(); this.revive(); });
+    this.fetchImage('world').then(b => {
+      if (canvas !== this.canvas || gl.isContextLost()) { b?.close(); return; }
+      if (!b) { this.revive(); return; }
+      this.world = this.texture(b); b.close(); this.ok = true; this.changed();
+      // Running well for a while earns a fresh set of tries.
+      setTimeout(() => { if (this.ok && canvas === this.canvas) this.tries = 0; }, 20000);
+    });
   }
 
   private track<T>(p: Promise<T>) { this.pending.add(p); p.finally(() => this.pending.delete(p)); return p; }
@@ -124,7 +148,7 @@ export class Earth {
     if (this.gl && !this.patches.has(key)) {
       const p: Patch = { tex: null!, x, y, ready: 0 };
       this.patches.set(key, p);
-      this.track(this.build(p).catch(() => { this.patches.delete(key); }));
+      this.track(this.build(p, key).catch(() => { setTimeout(() => { if (this.patches.get(key) === p) this.patches.delete(key); }, 4000); }));
       while (this.patches.size > 4) {
         const [old, q] = this.patches.entries().next().value!;
         if (q.tex) this.gl.deleteTexture(q.tex);
@@ -133,8 +157,8 @@ export class Earth {
     }
     return key;
   }
-  private async build(p: Patch) {
-    const size = Math.min(SPAN * TILE, this.gl!.getParameter(this.gl!.MAX_TEXTURE_SIZE)), step = size / SPAN;
+  private async build(p: Patch, key: string) {
+    const size = Math.min(SPAN * (this.fade && matchMedia('(max-width: 820px)').matches ? 683 : TILE), this.gl!.getParameter(this.gl!.MAX_TEXTURE_SIZE)), step = size / SPAN;
     const c = document.createElement('canvas');
     c.width = c.height = size;
     const x = c.getContext('2d')!;
@@ -142,17 +166,20 @@ export class Earth {
       const cx = i % SPAN, cy = Math.floor(i / SPAN), name = `${p.y + cy}-${(p.x + cx + TILES) % TILES}`;
       if (!this.tiles.has(name)) this.tiles.set(name, this.fetchImage(name));
       const b = await this.tiles.get(name);
+      if (!b) this.tiles.delete(name);
       if (!b) throw new Error('tile ' + name);
       x.drawImage(b, cx * step, cy * step, step, step);
     }));
     // Keep a dozen or so decoded tiles: neighbouring stops share them.
     while (this.tiles.size > 18) { const [k, b] = this.tiles.entries().next().value!; b.then(b => setTimeout(() => b?.close(), 4000)); this.tiles.delete(k); }
+    // Moved on before it was ready. Handing it to the graphics card now would leave it there for good.
+    if (this.patches.get(key) !== p) return;
     p.tex = this.texture(c);
     p.ready = performance.now();
     this.changed();
   }
 
-  dispose() { this.gl?.getExtension('WEBGL_lose_context')?.loseContext(); }
+  dispose() { this.over = true; clearTimeout(this.timer); this.gl?.getExtension('WEBGL_lose_context')?.loseContext(); }
 
   /** True while a patch is still fading in, so the caller keeps drawing. */
   render(cam: Camera, w: number, h: number, dpr: number, near: string[]): boolean {

@@ -5,11 +5,15 @@ export interface Beat {
   t: number;
   /** First beat of a bar. */
   bar: boolean;
+  /** Only keeping count, with no song playing. */
+  quiet?: boolean;
   /** Loudness around here, 0 to 1 within the song. */
   energy: number;
   /** How much the song lifts here: high at a drop or a chorus. */
   lift: number;
 }
+/** Which songs play, in order, and where in that order it goes back to at the end. Null: it stops. */
+export interface Plan { order: number[]; back: number | null }
 export interface Analysis { duration: number; bpm: number; beats: Beat[] }
 
 const N = 1024, HOP = 256, BANDS = 24;
@@ -145,7 +149,11 @@ export function atFeel(a: Analysis, feel: 0.5 | 1 | 2): Beat[] {
 }
 
 /** A playlist as one run of beats. */
-export interface Score { length: number; beats: Beat[] }
+export interface Score { length: number; beats: Beat[]; /** Seconds it goes back to at the end, 0 if not given. Null: it stops. */ back?: number | null }
+/** Where in the songs a time falls, once going round is taken out. Null when they have finished. */
+export function inSongs({ length, back = 0 }: Pick<Score, 'length' | 'back'>, t: number): number | null {
+  return t < length ? t : back === null ? null : back + ((t - back) % Math.max(0.01, length - back));
+}
 export function join(parts: { duration: number; beats: Beat[] }[]): Score {
   let length = 0;
   const beats: Beat[] = [];

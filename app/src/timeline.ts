@@ -95,11 +95,20 @@ const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 export const LANDS = 0.5;
 
 /** The playlist's beats, going round as often as needed, in timeline seconds. */
-function* beatRun({ score, speed, offset = 0 }: Music): Generator<Beat> {
-  for (let lap = 0; ; lap++) for (const b of score.beats) {
-    const t = (b.t + lap * score.length - offset) * speed;
-    if (t >= 0) yield { ...b, t };
+function* beatRun({ score: { beats, length, back = 0 }, speed, offset = 0 }: Music): Generator<Beat> {
+  const first = beats[0].t, last = beats.at(-1)!.t, gap = (last - first) / (beats.length - 1);
+  const quiet = (at: number, k: number): Beat => ({ t: (at - offset) * speed, bar: k % 4 === 0, quiet: true, energy: 0, lift: 0 });
+  // Before the first song and after the last, keep counting at the same pace.
+  if (offset < 0) for (let k = Math.floor((first - offset) / gap); k > 0; k--) yield quiet(first - k * gap, k);
+  for (let lap = 0; ; lap++) {
+    for (const b of beats) {
+      if (lap && b.t < back!) continue;
+      const t = (b.t + lap * (length - (back ?? 0)) - offset) * speed;
+      if (t >= 0) yield { ...b, t };
+    }
+    if (back === null) break;
   }
+  for (let k = 1; ; k++) { const b = quiet(last + k * gap, k); if (b.t >= 0) yield b; }
 }
 
 /**

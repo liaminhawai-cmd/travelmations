@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { analyse, atFeel, join } from '../app/src/beats';
+import { analyse, atFeel, inSongs, join } from '../app/src/beats';
 import { LANDS, buildTimeline } from '../app/src/timeline';
+import { planOf, scoreOf, type Song } from '../app/src/music';
 import type { Photo, Stop } from '../app/src/types';
 
 const RATE = 22050;
@@ -66,5 +67,32 @@ describe('cutting to the beat', () => {
     expect(hits(0.1).tl.dur).toBeGreaterThan(hits(0.5).tl.dur * 1.1);
     expect(hits(0.5).tl.dur).toBeGreaterThan(hits(1).tl.dur * 1.2);
     expect(buildTimeline(stops, { score, sync: 0, speed: 1 }).dur).toBe(buildTimeline(stops).dur);
+  });
+  it('keeps time before the songs start and after they stop', () => {
+    const once = { ...join([a]), back: null };
+    for (const offset of [-20, 0, 12.3]) for (const speed of [0.5, 2]) {
+      const tl = buildTimeline(stops, { score: once, sync: 0.5, speed, offset }), song = (t: number) => t / speed + offset;
+      expect(tl.beats.length).toBeGreaterThan(20);
+      tl.beats.slice(1).forEach((b, i) => { const gap = (b.t - tl.beats[i].t) / speed; expect(gap).toBeGreaterThan(0.3); expect(gap).toBeLessThan(0.7); });
+      for (const b of tl.beats) expect(!!b.quiet).toBe(song(b.t) < a.beats[0].t - 1e-6 || song(b.t) > a.beats.at(-1)!.t + 1e-6);
+    }
+  });
+});
+
+describe('how many times songs play', () => {
+  const a = analyse(song(120, 20).x, RATE), s = (plays?: number) => ({ ...a, name: '', blob: null!, feel: 1, plays }) as Song;
+  it('orders them', () => {
+    expect(planOf([s()])).toEqual({ order: [0], back: 0 });
+    expect(planOf([s(1)], true)).toEqual({ order: [0], back: null });
+    expect(planOf([s(3)])).toEqual({ order: [0, 0, 0], back: null });
+    expect(planOf([s(2), s()])).toEqual({ order: [0, 0, 1], back: 0 });
+    expect(planOf([s(2), s()], true)).toEqual({ order: [0, 0, 1], back: null });
+    expect(planOf([s(), s(0), s()], true)).toEqual({ order: [0, 1], back: 1 });
+  });
+  it('goes back to the right place', () => {
+    const w = scoreOf([s(), s(0)]);
+    expect([w.length, w.back]).toEqual([40, 20]);
+    expect(inSongs(w, 45)).toBeCloseTo(25); expect(inSongs(w, 65)).toBeCloseTo(25); expect(inSongs(w, 15)).toBe(15);
+    expect(inSongs(scoreOf([s(1)], true), 21)).toBeNull();
   });
 });

@@ -72,6 +72,8 @@ export interface Edits {
   /** How closely photos follow the music, 0 to 1. */
   sync?: number;
   volume?: number;
+  /** Silence after the last song, rather than starting again. */
+  playout?: boolean;
   /** When the story starts, which can be long before the first photo. */
   born?: number;
   /** How much of that date was given. */

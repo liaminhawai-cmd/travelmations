@@ -1,5 +1,6 @@
 import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec } from 'mediabunny';
 import { evenly } from './network';
+import type { Plan } from './beats';
 import type { Song } from './music';
 import { SOUND_RATE, frameSize, plan, type Quality, type Shape } from './presets';
 import { tilesFor, Earth } from './earth';
@@ -15,16 +16,17 @@ export interface Made { blob: Blob; name: string }
 const fileName = (title: string, ext: string) => (title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Trip') + '.' + ext;
 
 /** What to play and how to cut to it. */
-export interface Look extends Style { speed: number; plain: boolean; songs: Song[]; music?: Music }
+export interface Look extends Style { speed: number; plain: boolean; songs: Song[]; plan: Plan; music?: Music }
 
 /** The playlist as one stretch of sound, going round to fill the time and fading out at the end. */
-async function mixdown(songs: Song[], seconds: number, fade: boolean): Promise<AudioBuffer> {
+async function mixdown(songs: Song[], { order, back }: Plan, seconds: number, fade: boolean): Promise<AudioBuffer> {
   const rate = 48000, ctx = new OfflineAudioContext(2, Math.ceil(seconds * rate), rate), out = ctx.createGain();
   out.connect(ctx.destination);
   if (fade) { out.gain.setValueAtTime(1, Math.max(0, seconds - 2.5)); out.gain.linearRampToValueAtTime(0, seconds); }
   const decoded = new Map<Song, AudioBuffer>();
   for (let t = 0, i = 0; t < seconds; i++) {
-    const s = songs[i % songs.length];
+    if (i === order.length) { if (back === null) break; i = back; }
+    const s = songs[order[i]];
     if (!decoded.has(s)) decoded.set(s, await ctx.decodeAudioData(await s.blob.arrayBuffer()));
     const n = ctx.createBufferSource();
     n.buffer = decoded.get(s)!; n.connect(out); n.start(t);
@@ -61,7 +63,7 @@ export async function makeVideo(trip: Trip, o: Look & { quality: Quality; shape:
     if (o.songs.length) {
       const kind = mp4 ? await getFirstEncodableAudioCodec(['aac', 'mp3', 'opus']) : await getFirstEncodableAudioCodec(['opus', 'vorbis']);
       if (!kind) throw new Error('This browser cannot put sound in a video. Remove the music, or export a web page instead.');
-      sound = { source: new AudioBufferSource({ codec: kind, bitrate: SOUND_RATE }), buffer: await mixdown(o.songs, seconds, true), at: 0 };
+      sound = { source: new AudioBufferSource({ codec: kind, bitrate: SOUND_RATE }), buffer: await mixdown(o.songs, o.plan, seconds, true), at: 0 };
       output.addAudioTrack(sound.source);
     }
     await output.start();
@@ -99,7 +101,7 @@ async function squeeze(s: Song): Promise<Blob> {
   const target = new BufferTarget(), output = new Output({ format: mp4 ? new Mp4OutputFormat() : new WebMOutputFormat(), target }), source = new AudioBufferSource({ codec, bitrate: SOUND_RATE });
   output.addAudioTrack(source);
   await output.start();
-  await source.add(await mixdown([s], s.duration, false));
+  await source.add(await mixdown([s], { order: [0], back: null }, s.duration, false));
   await output.finalize();
   return new Blob([target.buffer!], { type: mp4 ? 'audio/mp4' : 'audio/webm' });
 }
@@ -138,7 +140,7 @@ export async function makePage(trip: Trip, o: Look, progress: Progress, signal: 
   const packed: Packed = {
     areas,
     title: trip.title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, files,
-    songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), music: o.music && { ...o.music, offset: 0 },
+    songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), plan: o.plan, music: o.music && { ...o.music, offset: 0 },
     // Two decimals is about a kilometre: enough for a globe, not enough to find a front door.
     stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, note: s.note, home: s.home, lived: s.lived, state: s.within?.state?.id, town: s.within?.town?.id, over: s.over?.map(p => ({ id: p.area.id, town: p.town, at: +p.at.toFixed(3), lon: +p.lon.toFixed(2), lat: +p.lat.toFixed(2) })), stays: s.stays && ['1'], span: s.span?.map(t => Date.UTC(new Date(t).getUTCFullYear(), 6)) as [number, number], path: s.path?.map(([x, y], i, l) => (i && i < l.length - 1 ? [x, y] : [+x.toFixed(2), +y.toFixed(2)]) as [number, number]), shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length || s.home || s.stays),
   };

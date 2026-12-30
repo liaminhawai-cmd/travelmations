@@ -43,6 +43,8 @@ export class Player {
   /** Screensaver: start again at the end, after onLap has had a chance to change the photos. */
   loop = false;
   onLap = () => {};
+  /** About to play from the very beginning. */
+  onStart = () => {};
   onTick = () => {};
 
   sound: Soundtrack | null = null;
@@ -140,13 +142,13 @@ export class Player {
     let lo = 0, hi = beats.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (beats[m].t <= this.time) lo = m + 1; else hi = m; }
     const b = beats[lo - 1];
-    return b ? sync * 2 * (this.tl.tune?.bounce ?? 0.5) * (0.35 + 0.65 * b.energy) * (b.bar ? 1 : 0.7) * Math.exp(-(this.time - b.t) / 0.16) : 0;
+    return b && !b.quiet ? sync * 2 * (this.tl.tune?.bounce ?? 0.5) * (0.35 + 0.65 * b.energy) * (b.bar ? 1 : 0.7) * Math.exp(-(this.time - b.t) / 0.16) : 0;
   }
   draw() { this.dirty = true; }
   /** Drops the loaded copy of a picture that has been remade. */
   refresh(id: string) { this.big.get(id)?.close(); this.big.delete(id); this.boxes.clear(); this.draw(); }
-  seek(t: number) { this.time = clamp(t, 0, this.tl.dur); this.look = { lat: 0, lon: 0, z: 1 }; this.draw(); this.onTick(); }
-  play() { if (!this.tl.dur) return; if (this.time >= this.tl.dur - 0.05) this.time = 0; this.look = { lat: 0, lon: 0, z: 1 }; this.playing = true; this.selected = null; this.draw(); this.onTick(); }
+  seek(t: number) { if (this.sound) this.sound.easing = false; this.time = clamp(t, 0, this.tl.dur); this.look = { lat: 0, lon: 0, z: 1 }; this.draw(); this.onTick(); }
+  play() { if (!this.tl.dur) return; if (this.time >= this.tl.dur - 0.05) this.time = 0; if (!this.time) this.onStart(); this.look = { lat: 0, lon: 0, z: 1 }; this.playing = true; this.selected = null; this.draw(); this.onTick(); }
   pause() { this.playing = false; this.draw(); this.onTick(); }
   toggle() { if (this.playing) this.pause(); else this.play(); }
   forget() { for (const m of [this.big, this.small]) { m.forEach(b => b?.close()); m.clear(); } this.time = 0; this.selected = null; }
@@ -157,6 +159,8 @@ export class Player {
     this.paint();
     while (this.pending.size || this.earth.pending.size) { await Promise.all([...this.pending, ...this.earth.pending]); this.paint(); }
   }
+  /** Whether the satellite map is up. Asking has it try again if not. */
+  satellite() { this.earth.again(); return this.earth.ok; }
   dispose() { this.forget(); this.earth.dispose(); }
 
   hit(px: number, py: number) { return [...this.drawn].reverse().find(d => px >= d.r.x && px <= d.r.x + d.r.w && py >= d.r.y && py <= d.r.y + d.r.h) ?? null; }
@@ -176,7 +180,7 @@ export class Player {
       if (this.sound?.on && this.mode === 'trip') {
         const left = (this.tl.dur - this.time) / this.speed;
         const ahead = this.sound.follow(this.time / this.speed, this.loop ? 1 : clamp(left / 2.5, 0, 1));
-        if (ahead !== null) this.time = Math.max(0, this.time + clamp(ahead, -0.05, 0.05) * 0.2 * this.speed);
+        if (ahead !== null) this.time = Math.max(0, this.time + (this.sound.easing ? clamp(ahead / 0.4, -1, 1) * 0.45 * dt : clamp(ahead, -0.05, 0.05) * 0.2) * this.speed);
       }
       if (this.time >= this.tl.dur) { if (this.mode === 'landing') this.time = 0; else if (this.loop) { this.time = 0; this.onLap(); } else { this.time = this.tl.dur; this.playing = false; } }
       this.dirty = true;
@@ -231,11 +235,11 @@ export class Player {
     const near: string[] = [];
     if (this.mode === 'trip') {
       const ahead = seg.kind === 'fly' ? [seg.from, seg.to] : seg.kind === 'stop' || seg.kind === 'unfold' ? [seg.stop, seg.stop + 1] : seg.kind === 'intro' ? [0] : [this.stops.length - 1];
-      for (const i of ahead) if (this.stops[i]) near.push(this.earth.prepare(this.stops[i].lat, this.stops[i].lon));
+      if (!this.plain) for (const i of ahead) if (this.stops[i]) near.push(this.earth.prepare(this.stops[i].lat, this.stops[i].lon));
       if (seg.kind === 'stop') near.length = 1;
       this.stock(seg);
     }
-    const drawn = this.plain || !this.earth.ok;
+    const drawn = this.plain || !this.earth.ok || (!!cam.flat && !this.earth.canFlat);
     if (!drawn) {
       if (this.earth.render(cam, w, h, dpr, near)) this.dirty = true;
       // Copied rather than stacked underneath: browsers clip a WebGL layer that sits behind the opaque bar.

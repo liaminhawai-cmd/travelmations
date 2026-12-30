@@ -18,7 +18,7 @@ import { MODES, vehicleIcon } from './transport';
 import { PLACES, samplePhotos } from './sample';
 import { buildTimeline, findPhoto, segAt, settled, type Music, type Timeline } from './timeline';
 import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
-import { AUDIO, DEFAULT_SYNC, drawMusic, readSong, scoreOf, type Song } from './music';
+import { AUDIO, DEFAULT_SYNC, drawMusic, planOf, readSong, scoreOf, type Song } from './music';
 import { NORMAL, drawTune, type Tune } from './tune';
 import { Soundtrack } from './soundtrack';
 import * as store from './store';
@@ -75,13 +75,32 @@ const openMissing = () => groupMissing(photos).filter(g => !g.photos.every(p => 
 const missingCount = () => photos.filter(p => p.lat === null || p.t === null).length;
 
 /** The music, as the timeline wants it. */
-const cut = (offset = sound.offset): Music | undefined => (songs.length ? { score: scoreOf(songs), sync: edits.sync ?? DEFAULT_SYNC, speed: edits.speed ?? 1, offset } : undefined);
+const cut = (offset = sound.offset): Music | undefined => (songs.length ? { score: scoreOf(songs, edits.playout), sync: edits.sync ?? DEFAULT_SYNC, speed: edits.speed ?? 1, offset } : undefined);
 /** After the pace changes, the moment that shows what was showing. */
 function samePlace(a: Timeline, b: Timeline, t: number) {
   const s = segAt(a, t), flat = (x: Timeline) => x.segs.filter(o => o.kind !== 'unfold'), from = flat(a), to = flat(b)[s.kind === 'unfold' ? from.findLastIndex(o => o.t0 < s.t0) : from.indexOf(s)];
   return from.length === flat(b).length && s && to ? to.t0 + Math.min(1, (t - s.t0) / s.dur) * to.dur : Math.min(t, b.dur);
 }
 
+/**
+ * The trip timed again from wherever it has got to. A song that is playing carries on untouched: what changes
+ * is which beats things land on. Returns the new timing and where in it to be.
+ */
+function refit(to: (old: Timeline, tl: Timeline) => number, reached = sound.offset + player.time / player.speed): { tl: Timeline; at: number } {
+  const old = player.tl, speed = edits.speed ?? 1, make = () => { const tl = buildTimeline(trip.stops, cut(), edits); return { tl, at: to(old, tl) }; };
+  if (!songs.length || !old.dur || player.mode !== 'trip' || player.time < 0.05) return make();
+  // Going round for ever, any lap will do. Otherwise the start of the trip may fall before the song's.
+  const due = sound.at(reached) ?? reached, heard = sound.reached, live = heard !== null && (sound.easing || Math.abs(heard - due) < 0.4), pos = live ? heard : due;
+  let best = { ...make(), offset: sound.offset }, miss = Infinity;
+  for (let i = 0, offset = sound.offset; i < 7 && miss > 0.02; i++) {
+    sound.offset = offset;
+    const m = make(), off = pos - (offset + m.at / speed);
+    if (Math.abs(off) < miss) { miss = Math.abs(off); best = { ...m, offset }; }
+    offset += off;
+  }
+  sound.offset = best.offset; sound.easing = live;
+  return best;
+}
 let routing: Promise<void> | null = null;
 function rebuild() {
   const seg = player.mode === 'trip' && player.tl.dur ? segAt(player.tl, player.time) : null;
@@ -89,17 +108,17 @@ function rebuild() {
   const wasPlaying = player.playing;
   trip = buildTrip(photos, edits, lap);
   player.plain = !!edits.plain; $('simple').setAttribute('aria-pressed', String(!!edits.plain)); $('unfold').setAttribute('aria-pressed', String(!!edits.unfold));
-  player.speed = edits.speed ?? 1; sound.volume = edits.volume ?? 0.8; drawTune($('tune'), tuning);
+  sound.arrange(planOf(songs, edits.playout)); sound.volume = edits.volume ?? 0.8; drawTune($('tune'), tuning);
   sharpen();
   const now = trip;
   routing = plot(trip.stops);
   routing?.then(() => { if (trip !== now) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(true); });
-  const old = player.tl, from = player.time, tl = buildTimeline(trip.stops, cut(), edits);
-  player.mode = 'trip';
+  const old = player.tl, from = player.time;
+  const { tl, at } = refit((old, tl) => { const t = anchor ? findPhoto(tl, anchor) : null; return t !== null && !wasPlaying ? t : seg && old.dur ? samePlace(old, tl, from) : from; });
+  player.mode = 'trip'; player.speed = edits.speed ?? 1;
   player.set(trip.stops, tl, trip.title);
   const t = anchor ? findPhoto(tl, anchor) : null;
-  if (t !== null && !wasPlaying) player.time = t;
-  else if (seg && old.dur) player.time = samePlace(old, tl, from);
+  if (seg && old.dur) player.time = at;
   if (anchor && player.selected && t === null) player.selected = null;
   drawTrack(); editor.render(); tick(); tools();
   const n = missingCount();
@@ -236,7 +255,7 @@ async function unlocked(journey: Partial<Edits>) {
   if (!something() && await saved()) ({ photos, edits } = await restore());
   const before = JSON.stringify(edits);
   // What was typed in about someone else's places makes no sense here. What was done to photos still does.
-  edits = { ...fresh(), pick: edits.pick, size: edits.size, sync: edits.sync, volume: edits.volume, ...journey };
+  edits = { ...fresh(), pick: edits.pick, size: edits.size, sync: edits.sync, volume: edits.volume, playout: edits.playout, ...journey };
   remember(() => { edits = JSON.parse(before); });
   save(); view('play'); rebuild(); begin();
   toast(photos.length ? 'Your photos are in place.' : 'Now add photos. Each one opens at the place it was taken.', 9000);
@@ -318,7 +337,7 @@ const editor = new Editor({
     editor.render(); tools();
   },
   details, fixMissing: () => fixMissing(() => {}), close: () => editing(false),
-  startOver: () => { reset(); songs = []; sound.set([]); store.clear().then(() => view('home')); },
+  startOver: () => { reset(); songs = []; sound.set([], planOf([])); store.clear().then(() => view('home')); },
 });
 function editing(on: boolean) {
   if (on) { music(false); feel(false); }
@@ -462,9 +481,10 @@ function feel(on: boolean) {
 }
 /** The same stops and photos, timed again. Quick enough to follow a slider. */
 function retime(done = true) {
-  const old = player.tl, at = player.time, tl = buildTimeline(trip.stops, cut(), edits);
+  const from = player.time, { tl, at } = refit((old, tl) => samePlace(old, tl, from));
+  player.speed = edits.speed ?? 1;
   player.retime(tl);
-  player.time = samePlace(old, tl, at);
+  player.time = at;
   if (done) { drawTrack(); tick(); }
 }
 let moving = 0, before: string | null = null;
@@ -480,7 +500,7 @@ const tuning = {
     remember(() => { edits.tune = old.tune; edits.sync = old.sync; });
     save(); retime();
   },
-  setSpeed: (v: number) => { edits.speed = v === 1 ? undefined : v; player.speed = v; save(); if (songs.length) rebuild(); },
+  setSpeed: (v: number) => { edits.speed = v === 1 ? undefined : v; save(); retime(); },
   setQuick: (on: boolean) => change(e => { e.quick = on || undefined; }),
   /** Plays the journey into the next stop, which shows every one of these at work. */
   show: () => {
@@ -491,13 +511,29 @@ const tuning = {
   close: () => { feel(false); $('feel').focus(); },
 };
 $('feel').onclick = () => feel(!!$('tune').hidden);
-function newSongs() { sound.set(songs); store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); }
+/** From the very beginning, the music starts there too. */
+player.onStart = () => { if (!saving && sound.offset) { sound.offset = 0; retime(); } };
+/** Other songs after this one, or the same ones another number of times. What is playing plays on. */
+function replan(was = sound.reached) {
+  store.saveSongs(songs); sound.arrange(planOf(songs, edits.playout));
+  const now = sound.reached;
+  if (was !== null && now !== null) sound.offset += now - was;
+  retime(); drawMusic($('music'), tuner);
+}
+function newSongs() { const { offset } = sound; sound.set(songs, planOf(songs, edits.playout)); if (songs.length) sound.offset = offset; store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); }
 const tuner = {
   songs: () => songs, sync: () => edits.sync ?? DEFAULT_SYNC, volume: () => sound.volume, busy: () => listening,
   pick: () => $('songs').click(),
   remove: (s: Song) => { songs = songs.filter(o => o !== s); newSongs(); },
   feel: (s: Song) => { s.feel = s.feel === 1 ? 2 : s.feel === 2 ? 0.5 : 1; store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); },
   setSync: (v: number) => { edits.sync = v; save(); rebuild(); },
+  stop: () => !!edits.playout,
+  repeat: (s: Song, n: number) => {
+    // By itself, a song goes round unless told to stop.
+    if (songs.length === 1) { edits.playout = n ? true : undefined; s.plays = n || undefined; save(); } else s.plays = n;
+    replan();
+  },
+  setStop: (on: boolean) => { edits.playout = on || undefined; save(); replan(); },
   setVolume: (v: number) => { sound.volume = v; edits.volume = v; save(); },
   close: () => { music(false); $('tunes').focus(); },
 };
@@ -512,7 +548,7 @@ async function addSongs(list: File[]) {
   if (added) { newSongs(); if (document.body.dataset.view === 'play' && !player.playing && !calm) player.play(); } else drawMusic($('music'), tuner);
   if (added && document.body.dataset.view === 'home') toast(`${plural(added, 'song')} ready. Now add your photos.`);
 }
-store.loadSongs().then(s => { if (s.length && !songs.length) { songs = s; sound.set(s); if (player.mode === 'trip') rebuild(); drawMusic($('music'), tuner); } });
+store.loadSongs().then(s => { if (s.length && !songs.length) { songs = s; sound.set(s, planOf(s, edits.playout)); if (player.mode === 'trip') rebuild(); drawMusic($('music'), tuner); } });
 // A blocked sound gets another go at the next tap.
 for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => sound.retry(), true);
 document.addEventListener('visibilitychange', () => { if (document.hidden) sound.hold(); });
@@ -534,11 +570,14 @@ $('leave').onclick = () => { player.pause(); player.selected = null; tools(); if
 $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
-$('export').onclick = async () => { player.pause(); music(false); feel(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, music: cut(0) }); };
+$('export').onclick = async () => { player.pause(); music(false); feel(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
 let going = false;
 $('way').onclick = () => { going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
 function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!trip.stops.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
-$('simple').onclick = () => change(e => { e.plain = !e.plain || undefined; });
+$('simple').onclick = () => {
+  change(e => { e.plain = !e.plain || undefined; });
+  if (!edits.plain && !player.satellite()) setTimeout(() => { if (!edits.plain && !player.satellite()) toast('The satellite map is not loading, so this is the simple one. Check the connection, or close some other tabs.', 9000); }, 5000);
+};
 $('unfold').onclick = () => { change(e => { e.unfold = !e.unfold || undefined; }); toast(edits.unfold ? 'The globe opens out flat after every ten years, and at the end.' : 'The globe stays round.', 4000); };
 $('tunes').onclick = () => music(!!$('music').hidden);
 
@@ -595,7 +634,9 @@ function saver(on: boolean) {
 player.onLap = () => {
   lap++;
   // The song carries on, and the next lap is cut to wherever it has got to.
-  if (songs.length) sound.offset = (sound.offset + player.tl.dur / player.speed) % scoreOf(songs).length;
+  // Songs set to play so many times start over with it.
+  if (songs.length) { const now = sound.offset + player.tl.dur / player.speed; sound.offset = planOf(songs, edits.playout).back === null ? 0 : sound.at(now) ?? 0; }
+  player.time = 0;
   rebuild();
   player.time = 0;
 };
