@@ -219,6 +219,7 @@ export class Player {
     if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k));
     this.pins(cam, seg, here);
     if (seg.kind === 'fly') this.vehicle(cam, this.legs[seg.from], flight(k));
+    this.year(seg, k);
     if (seg.kind === 'stop') { this.label(cam, seg); this.photos(cam, seg); }
     if (seg.kind === 'intro') this.words(1 - easeCubicIn(clamp((k - 0.5) / 0.3, 0, 1)), false);
     if (seg.kind === 'outro') this.words(easeCubicOut(clamp((k - 0.35) / 0.3, 0, 1)), true);
@@ -415,12 +416,24 @@ export class Player {
     x.restore();
   }
 
+  /** The year, ticking over in the corner, when the story covers more than one or two. */
+  private year(seg: Seg, k: number) {
+    const s = this.stops, a = s[0]?.span, z = s.at(-1)?.span;
+    if (!a || !z || z[1] - a[0] < 2 * 365 * 86_400_000 || (seg.kind !== 'stop' && seg.kind !== 'fly')) return;
+    const [from, to] = seg.kind === 'stop' ? s[seg.stop].span! : [s[seg.from].span![1], s[seg.to].span![0]];
+    const x = this.x, text = String(new Date(from + (Math.max(from, to) - from) * k).getUTCFullYear()), size = clamp(this.w * 0.05, 30, 60);
+    x.save();
+    x.font = `800 ${size}px ${FONT}`; x.textAlign = 'left'; x.textBaseline = 'top'; x.lineJoin = 'round';
+    x.lineWidth = 6; x.strokeStyle = 'rgba(8,20,40,.7)'; x.strokeText(text, 20, 18); x.fillStyle = '#fff'; x.fillText(text, 20, 18);
+    x.restore();
+  }
+
   private words(a: number, end: boolean) {
     if (a <= 0) return;
     const x = this.x, s = this.stops, H = this.h - this.bottom, stopsAway = s.filter(o => !o.home).length || s.length;
     const dist = s.slice(1).reduce((t, b, i) => t + (b.path ? lineKm(b.path) : angle(s[i].lat, s[i].lon, b.lat, b.lon) * EARTH_KM), 0);
     const count = s.reduce((t, b) => t + b.photos.length, 0), many = (n: number, w: string) => `${n.toLocaleString('en-AU')} ${w}${n === 1 ? '' : 's'}`;
-    const sub = end ? `${many(stopsAway, 'stop')}, ${Math.round(dist).toLocaleString('en-AU')} km` : `${many(count, 'photo')}, ${many(stopsAway, 'stop')}`;
+    const sub = end ? `${many(stopsAway, 'stop')}, ${Math.round(dist).toLocaleString('en-AU')} km` : `${count ? `${many(count, 'photo')}, ` : ''}${many(count ? stopsAway : new Set(s.map(o => o.name)).size, count ? 'stop' : 'place')}`;
     x.save();
     x.globalAlpha = a; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.fillStyle = '#fff';
     x.shadowColor = 'rgba(3,12,28,.85)'; x.shadowBlur = 26 * this.dpr;

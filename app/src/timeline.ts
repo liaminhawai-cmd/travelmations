@@ -69,7 +69,7 @@ export function buildTimeline(stops: Stop[], music?: Music): Timeline {
       u += s.dur;
       return s;
     });
-    add({ kind: 'stop', t0: t, dur: u - t + (spreads.length ? 0.15 : 1.2), stop: i, spreads });
+    add({ kind: 'stop', t0: t, dur: u - t + (spreads.length ? 0.15 : stop.home && !stop.lived ? 1.2 : 1.9), stop: i, spreads });
   });
   add({ kind: 'outro', t0: t, dur: 5 });
   return { segs, dur: t, beats: [], sync: 0 };
@@ -143,7 +143,7 @@ function onTheBeat(stops: Stop[], music: Music): Timeline {
       spreads.push({ t0, dur: off + leave - t0, items, enter: hits.map(h => h - settle * LANDS - t0), settle, leave });
       u = off + leave;
     }
-    if (!spreads.length) u = beats[pick(t + 1.8 * pace, t + 0.9, true)].t - 0.1;
+    if (!spreads.length) u = beats[pick(t + (stop.home && !stop.lived ? 1.8 : 2.5) * pace, t + 0.9, true)].t - 0.1;
     until(u + 0.1, { kind: 'stop', stop: i, spreads });
   });
   until(beats[pick(t + 5, t + 4, true)].t, { kind: 'outro' });

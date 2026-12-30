@@ -9,6 +9,7 @@ import { askExport } from './exporter';
 import { groupMissing, type Group } from './missing';
 import { loadPlaces, nameFor } from './places';
 import { Player } from './player';
+import { hasLife, known } from './life';
 import { drawRoute } from './route';
 import { plot } from './plot';
 import { loadWorld } from './geography';
@@ -44,6 +45,10 @@ function view(v: View) {
 const measure = () => { player.bottom = document.body.dataset.view === 'play' && !document.body.classList.contains('quiet') ? $('bar').offsetHeight : 0; player.draw(); };
 new ResizeObserver(measure).observe($('bar'));
 
+/** What was kept from last time: photos, or a timeline typed in without any. */
+async function saved() { const [n, e] = await Promise.all([store.countSaved(), store.savedEdits()]); return n || hasLife(e) ? { n } : null; }
+const something = () => photos.length > 0 || hasLife(edits);
+
 function landing() {
   const stops = [...PLACES, PLACES[0]].map((p, i) => ({ ...p, key: 'l' + i, name: '', country: '', dates: '', shown: [], photos: [], density: 0 }) as unknown as Stop);
   player.mode = 'landing';
@@ -51,7 +56,7 @@ function landing() {
   player.set(stops, { segs: [{ kind: 'intro', t0: 0, dur: 63 }], dur: 63, beats: [], sync: 0 }, '');
   player.time = 13;
   if (calm) player.pause(); else player.play();
-  store.countSaved().then(n => { $('resume').hidden = !n; $('resume').textContent = `Carry on with your trip (${plural(n, 'photo')})`; });
+  saved().then(s => { $('resume').hidden = !s; $('resume').textContent = s?.n ? `Carry on with your trip (${plural(s.n, 'photo')})` : 'Carry on with your timeline'; });
 }
 
 let toastTimer = 0;
@@ -126,10 +131,10 @@ async function add(found: Found[]) {
   if (!found.length) return toast('Nothing in there to read.');
   busy = true;
   if (isSample) reset();
-  const had = photos.length;
+  const had = something();
   player.pause(); player.selected = null;
   try {
-    if (!had && await store.countSaved()) ({ photos, edits } = await restore());
+    if (!had && await saved()) ({ photos, edits } = await restore());
     view('work'); progress('Reading dates and places', 0);
     const [got] = await Promise.all([
       readPhotos(found, new Set(photos.map(p => p.id)), (n, all) => progress(`Reading dates and places: ${n} of ${all}`, (n / all) * 0.3)),
@@ -140,8 +145,8 @@ async function add(found: Found[]) {
     if (again.size) for (const { file } of found) { const p = again.get(`${file.name}-${file.size}`); if (p) p.file = file; }
     if (!got.photos.length) {
       toast(got.repeats ? 'Those photos are already in the trip.' : got.movies || got.raw ? 'Only photos can be used for now, not videos or raw camera files.' : 'No photos in there.');
-      view(photos.length ? 'play' : 'home');
-      if (photos.length) rebuild();
+      view(something() ? 'play' : 'home');
+      if (something()) rebuild();
       return;
     }
     photos = [...photos, ...got.photos];
@@ -170,7 +175,7 @@ async function add(found: Found[]) {
     if (broken.length) notes.push(`${broken.length} could not be opened.`);
     view('play'); rebuild();
     const lived = [...new Set(trip.homes.filter(h => !h.none).map(h => h.name))];
-    if (!edits.homes && lived.length) notes.push(`Guessing you live${lived.length > 1 ? 'd' : ''} in ${lived.join(', then ')}. Change that under Route.`);
+    if (!edits.homes && lived.length) notes.push(`Guessing you live${lived.length > 1 ? 'd' : ''} in ${lived.join(', then ')}. Change that under Timeline.`);
     toast(notes.join(' '), 9000);
     if (openMissing().length) fixMissing(() => begin()); else begin();
 
@@ -188,7 +193,7 @@ async function add(found: Found[]) {
   } catch (err) {
     console.error(err);
     toast('Something went wrong reading those photos. Try a smaller batch.');
-    view(photos.length ? 'play' : 'home');
+    view(something() ? 'play' : 'home');
   } finally { busy = false; }
 }
 function begin() {
@@ -209,6 +214,14 @@ async function resume() {
   view('play'); rebuild();
   if (!trip.stops.length && openMissing().length) fixMissing(() => begin()); else begin();
 }
+/** A timeline typed in by hand. Photos can come later, or never. */
+async function life() {
+  view('work'); progress('Opening the map', 0.5);
+  await Promise.all([loadPlaces(), loadWorld()]);
+  if (isSample || !something()) reset();
+  if (!something() && await saved()) ({ photos, edits } = await restore());
+  view('play'); rebuild(); going = true; showRoute();
+}
 async function sample() {
   view('work'); progress('Drawing a sample trip', 0.4);
   const [s] = await Promise.all([samplePhotos(), loadPlaces(), loadWorld()]);
@@ -227,6 +240,7 @@ function afterDetails(undo: () => void, list: Photo[]) {
 function named(): Photo[] {
   return [...trip.stops, ...trip.quiet].flatMap(s => {
     const label = [s.name, s.country !== s.name && s.country].filter(Boolean).join(', ');
+    if (!s.photos.length) return [{ id: s.key, lat: s.lat, lon: s.lon, t: s.span![0], wall: s.span![0], precision: 'year', placeName: label } as Photo];
     return s.photos.map(p => ({ ...p, placeName: p.placeName ?? label }));
   });
 }
@@ -252,7 +266,7 @@ function fixMissing(done: () => void) {
     const n = g.photos.length, what = g.place && g.time ? 'where and when' : g.place ? 'where' : 'when';
     const stripped = photos.length > 8 && photos.filter(p => p.lat === null).length > photos.length * 0.6;
     askDetails(dialog, {
-      here: here(g.photos[0]), group: { ...g, photos: g.photos.slice(0, 60) }, all: named(), title: n === 1 ? `${cap(what)} was this one taken?` : `${cap(what)} were these ${n} taken?`,
+      here: here(g.photos[0]), group: { ...g, photos: g.photos.slice(0, 60) }, all: named(), recent: known(trip, edits), title: n === 1 ? `${cap(what)} was this one taken?` : `${cap(what)} were these ${n} taken?`,
       intro: [many ? `Biggest batches first, ${left} to go in this round. The rest will wait under the yellow button.` : left > 1 ? `${left} batches to go.` : '', stripped ? 'Most of these arrived without a location. Phone photo pickers often strip it: on iPhone tap Options in the picker and turn Location on, on Android pick through Browse or Files.' : ''].filter(Boolean).join(' ') || undefined,
       skip: groups.length > 1 ? 'Skip these' : 'Skip',
       onSave: undo => { afterDetails(undo, g.photos); next(); },
@@ -330,7 +344,7 @@ function drawTrack() {
     if (s.kind === 'fly') { const e = h('div', { className: 'seg fly' }); e.style.left = pc(s.t0); e.style.width = pc(s.dur); return [e]; }
     if (s.kind !== 'stop') return [];
     const stop = trip.stops[s.stop], n = Math.max(1, Math.min(stop.shown.length, Math.round(((s.dur / dur) * $('track').clientWidth) / 42)));
-    const e = h('div', { className: 'seg stop' }, stop.shown.length ? Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })) : [vehicleIcon('home', 26)]);
+    const e = h('div', { className: 'seg stop' }, stop.shown.length ? Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })) : [vehicleIcon(stop.home ? 'home' : 'place', 26)]);
     e.style.left = pc(s.t0); e.style.width = pc(s.dur);
     const name = h('div', { className: 'name' }, stop.name);
     name.dataset.stop = String(s.stop);
@@ -451,6 +465,7 @@ $('pick-folder').onclick = () => folder.click();
 $('pick-files').onclick = () => files.click();
 $('add').onclick = () => files.click();
 $('sample').onclick = () => sample();
+$('life').onclick = () => life();
 $('resume').onclick = () => resume();
 $('play').onclick = () => { player.toggle(); tools(); };
 $('edit').onclick = () => editing(!!$('panel').hidden);
@@ -460,7 +475,7 @@ $('export').onclick = async () => { player.pause(); music(false); await routing;
 $('speed').onchange = () => { const v = +($('speed') as HTMLSelectElement).value; edits.speed = v === 1 ? undefined : v; player.speed = v; save(); if (songs.length) rebuild(); };
 let going = false;
 $('way').onclick = () => { going = player.playing; music(false); editing(false); player.pause(); tools(); showRoute(); };
-function showRoute() { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (going) player.play(); tools(); } }); }
+function showRoute() { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!trip.stops.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }); }
 $('tunes').onclick = () => music(!!$('music').hidden);
 
 let depth = 0;
@@ -468,7 +483,7 @@ const carries = (e: DragEvent) => e.dataTransfer?.types.includes('Files');
 addEventListener('dragenter', e => { if (carries(e)) { depth++; $('over').hidden = false; } });
 addEventListener('dragleave', e => { if (carries(e) && --depth <= 0) { depth = 0; $('over').hidden = true; } });
 addEventListener('dragover', e => { if (carries(e)) e.preventDefault(); });
-addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); const got = await fromDrop(e.dataTransfer!), tunes = got.filter(f => AUDIO.test(f.path)); if (tunes.length && tunes.length === got.length) addSongs(tunes.map(f => f.file)); else add(got); });
+addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); ($('route') as HTMLDialogElement).close(); const got = await fromDrop(e.dataTransfer!), tunes = got.filter(f => AUDIO.test(f.path)); if (tunes.length && tunes.length === got.length) addSongs(tunes.map(f => f.file)); else add(got); });
 
 addEventListener('keydown', e => {
   if (document.body.dataset.view !== 'play' || document.querySelector('dialog[open]')) return;
@@ -521,5 +536,5 @@ for (const e of ['pointermove', 'pointerdown', 'keydown']) addEventListener(e, w
 
 view('home');
 // Opened at #screensaver it starts the saved trip by itself, for wallpaper and kiosk apps.
-if (location.hash === '#screensaver') store.countSaved().then(async n => { if (n) { await resume(); if (trip.stops.length) saver(true); } });
+if (location.hash === '#screensaver') saved().then(async s => { if (s) { await resume(); if (trip.stops.length) saver(true); } });
 document.fonts?.ready.then(() => player.draw());

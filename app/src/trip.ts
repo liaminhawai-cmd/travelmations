@@ -112,18 +112,32 @@ function splitReturns(v: Visit, apart: (a: Photo, b: Photo) => boolean): Visit[]
   return parts.length > 1 ? parts.map(visit) : [v];
 }
 
-/** Puts home at both ends and between trips, with whatever photos were taken there in the meantime. */
-function addHomes(away: Visit[], atHome: Placed[], homes: Home[], returned: (a: Photo, b: Photo) => boolean): Visit[] {
-  const out: Visit[] = [];
+const yearOf = (t: number) => new Date(t).getUTCFullYear();
+
+/**
+ * Puts home at both ends and between trips, with whatever photos were taken there in the meantime.
+ * Homes the user entered are all shown, photos or not, so moving house is part of the journey.
+ */
+function addHomes(away: Visit[], atHome: Placed[], homes: Home[], returned: (a: Photo, b: Photo) => boolean, edits: Edits): Visit[] {
+  const out: Visit[] = [], told = !!edits.homes, met = new Set<number>();
   for (let i = 0; i <= away.length; i++) {
     const before = away[i - 1]?.photos.at(-1), after = away[i]?.photos[0];
     if (!before || !after || returned(before, after)) {
-      const here = atHome.filter(p => (!before || p.t >= before.t!) && (!after || p.t < after.t!));
+      const lo = before?.t ?? -Infinity, hi = after?.t ?? Infinity;
+      const here = atHome.filter(p => p.t >= lo && p.t < hi);
       const a = before ? homeAt(homes, before.wall!) : -1, b = after ? homeAt(homes, after.wall!) : -1;
       homes.forEach((h, k) => {
-        const photos = here.filter(p => homeAt(homes, p.wall) === k);
-        if (h.none || (!photos.length && k !== a && k !== b)) return;
-        out.push({ photos, lat: h.lat, lon: h.lon, density: photos.length ? visit(photos).density : 0, home: true, place: h, key: photos[0]?.id ?? `home:${k}:${after?.id ?? 'end'}` });
+        const photos = here.filter(p => homeAt(homes, p.wall) === k), start = h.from ?? edits.born ?? -Infinity, end = homes[k + 1]?.from ?? Infinity;
+        const moved = told && !met.has(k) && start < hi;
+        if (h.none || (!photos.length && k !== a && k !== b && !moved)) return;
+        const from = Math.max(start, lo), to = Math.min(end, hi), first = photos[0]?.t, last = photos.at(-1)?.t;
+        const s0 = Number.isFinite(from) ? from : first ?? (Number.isFinite(to) ? to : Date.now()), s1 = Number.isFinite(to) ? to : told ? Date.now() : last ?? s0;
+        const label = !moved ? undefined : Number.isFinite(end) ? (Number.isFinite(start) ? (yearOf(start) === yearOf(end) ? String(yearOf(end)) : `${yearOf(start)} to ${yearOf(end)}`) : `Until ${yearOf(end)}`) : Number.isFinite(start) ? `Since ${yearOf(start)}` : undefined;
+        out.push({
+          photos, lat: h.lat, lon: h.lon, density: photos.length ? visit(photos).density : 0, home: true, place: h, lived: moved, label, span: [s0, Math.max(s0, s1)],
+          key: `home:${h.id ?? `${h.lat.toFixed(2)},${h.lon.toFixed(2)}`}:${moved ? 'in' : after?.id ?? 'end'}`,
+        });
+        met.add(k);
       });
     }
     if (away[i]) out.push(away[i]);
@@ -154,26 +168,30 @@ export function pickDefaults(photos: Photo[], lap = 0): Photo[] {
   return out;
 }
 
-const AT_HOME = 3;
-function makeStop(v: Visit, edits: Edits, lap: number): Stop {
-  const override = [edits.stops[v.key ?? ''], ...v.photos.map(p => edits.stops[p.id])].find(o => o?.name !== undefined);
+const AT_HOME = 3, MOVED_IN = 6;
+function makeStop(all: Visit, edits: Edits, lap: number, cap = true): Stop {
+  const ghosts = all.photos.filter(p => p.ghost), v = ghosts.length ? { ...all, photos: all.photos.filter(p => !p.ghost) } : all;
+  const override = [edits.stops[v.key ?? ''], ...all.photos.map(p => edits.stops[p.id])].find(o => o?.name !== undefined);
   const auto = v.place ?? nameFor(v.lat, v.lon, edits.reach);
   // A name the user typed for the place wins over the nearest town.
-  const typed = v.photos.find(p => p.placeName)?.placeName?.split(', ');
+  const typed = all.photos.find(p => p.placeName)?.placeName?.split(', ');
   const auto2 = v.place ?? (typed ? { name: typed[0], country: typed.length > 1 ? typed.at(-1)! : '' } : auto);
   const defaults = new Set(pickDefaults(v.photos, v.photos.some(p => edits.pick[p.id] !== undefined || edits.size[p.id]) ? 0 : lap));
   // Home is where you pass through: a few photos, unless you ask for more.
-  if (v.home && defaults.size > AT_HOME) { const d = [...defaults]; defaults.clear(); for (let i = 0; i < AT_HOME; i++) defaults.add(d[Math.floor(((i + 0.5) * d.length) / AT_HOME)]); }
+  const most = v.lived ? MOVED_IN : AT_HOME;
+  if (v.home && cap && defaults.size > most) { const d = [...defaults]; defaults.clear(); for (let i = 0; i < most; i++) defaults.add(d[Math.floor(((i + 0.5) * d.length) / most)]); }
   const chosen = v.photos.filter(p => edits.pick[p.id] ?? defaults.has(p));
   const best = chosen.length >= 3 ? chosen.reduce((a, b) => (b.score > a.score ? b : a)) : null;
-  const first = v.photos[0], last = v.photos.at(-1)!;
-  const rough = v.photos.reduce((m, p) => (slack[p.precision] < slack[m] ? p.precision : m), first?.precision);
+  const first = all.photos[0], last = all.photos.at(-1)!;
+  const rough = all.photos.reduce((m, p) => (slack[p.precision] < slack[m] ? p.precision : m), first?.precision);
   return {
     ...v,
     key: v.key ?? first.id, by: 'plane', guessed: true,
     name: override?.name || auto2.name,
     country: auto2.country,
-    dates: first ? dateRange(first.wall!, last.wall!, rough) : 'Home',
+    stays: ghosts.length ? [...new Set(ghosts.map(g => g.id.replace(/:end$/, '')))] : undefined,
+    span: v.span ?? [first.t!, last.t!],
+    dates: v.label ?? (first ? dateRange(first.wall!, last.wall!, rough) : 'Home'),
     shown: chosen.map(photo => ({ photo, size: edits.size[photo.id] ?? ((photo === best ? 3 : 2) as Size) })),
   };
 }
@@ -190,18 +208,24 @@ const included = (v: Visit, edits: Edits) => [edits.stops[v.key ?? '']?.include,
 
 export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   const placed = photos.filter(isPlaced);
-  const walls = placed.map(p => p.wall).sort((a, b) => a - b);
-  const from = walls[0] ?? 0, to = walls.at(-1) ?? 0;
-  const inRange = placed.filter(p => p.wall >= (edits.from ?? -Infinity) && p.wall <= (edits.to ?? Infinity));
+  const ghosts = (edits.stays ?? []).flatMap(s => [[s.from, s.id], [s.to, s.id + ':end']].map(([t, id]) => ({
+    id, name: '', t, wall: t, precision: s.precision, timeSource: 'user', lat: s.lat, lon: s.lon, placeSource: 'user', placeName: s.label, modified: 0, aspect: 1, score: 0, hash: '', ghost: true,
+  }) as unknown as Placed));
+  const walls = [...placed, ...ghosts].map(p => p.wall).sort((a, b) => a - b);
+  const from = walls[0] ?? edits.born ?? Date.now(), to = walls.at(-1) ?? Date.now();
+  const within = (p: Placed) => p.wall >= (edits.from ?? -Infinity) && p.wall <= (edits.to ?? Infinity);
+  const inRange = placed.filter(within);
   const R = edits.reach ?? (inRange.length ? reach(inRange) : 1);
   const homes = edits.homes ?? inferHomes(placed);
   const isHome = (p: Placed) => { const h = homes[homeAt(homes, p.wall)]; return !!h && !h.none && km(h, p) <= HOME_KM; };
-  const out = homes.length ? inRange.filter(p => !isHome(p)) : inRange;
+  const out = [...(homes.length ? inRange.filter(p => !isHome(p)) : inRange), ...ghosts.filter(within)];
   // With no trips to come back from, home is just the place the photos are.
-  const based = out.length > 0 && out.length < inRange.length || (out.length > 0 && !!edits.homes?.length);
+  const based = !!edits.homes?.some(h => !h.none) || (out.length > 0 && inRange.some(isHome));
   const atHome = based ? inRange.filter(isHome).sort((a, b) => a.t - b.t) : [];
   const returned = (a: Photo, b: Photo) => {
-    if (!based) return false;
+    if (!based || edits.stays?.some(s => s.from <= a.t! && s.to >= b.t!)) return false;
+    // Moving house while away is still a move.
+    if (edits.homes && homeAt(homes, a.wall!) !== homeAt(homes, b.wall!)) return true;
     let lo = 0, hi = atHome.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (atHome[m].t < a.t!) lo = m + 1; else hi = m; }
     if (atHome[lo] && atHome[lo].t < b.t!) return true;
@@ -209,11 +233,11 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
     return !!h && !h.none && b.t! - a.t! > AWAY_MAX;
   };
   const apart = (a: Visit, b: Visit) => returned(a.photos.at(-1)!, b.photos[0]);
-  const raw = joinNeighbours(findVisits(based ? out : inRange, R).flatMap(v => (based ? splitReturns(v, returned) : [v])).sort((a, b) => a.photos[0].t! - b.photos[0].t!), R, apart);
+  const raw = joinNeighbours(findVisits(based ? out : [...inRange, ...ghosts.filter(within)], R).flatMap(v => (based ? splitReturns(v, returned) : [v])).sort((a, b) => a.photos[0].t! - b.photos[0].t!), R, apart);
 
   // Passing places first: a couple of frames from a train window is not a stop, unless that is all there is.
   const enough = raw.length <= 6 ? 1 : 3;
-  const forced = (v: Visit) => included(v, edits) === true;
+  const forced = (v: Visit) => included(v, edits) === true || v.photos.some(p => p.ghost);
   const banned = (v: Visit) => included(v, edits) === false;
   const major = joinNeighbours(raw.filter(v => v.density >= enough || forced(v)), R, apart);
   const pool = major.length ? major : raw;
@@ -222,26 +246,28 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   const ranked = [...pool].sort((a, b) => +forced(b) - +forced(a) || b.density - a.density);
   const keep = new Set(ranked.slice(0, Math.max(want, ranked.filter(forced).length)).filter(v => !banned(v)));
   const away = joinNeighbours(pool.filter(v => keep.has(v)), R, apart);
-  const whole = based ? addHomes(away, atHome, homes, returned) : away;
+  const whole = based ? addHomes(away, atHome, homes, returned, edits) : away;
   const kept = joinAsked(whole.filter(v => !v.home || !banned(v)), edits.joins ?? {});
   const used = new Set(kept.flatMap(v => v.photos));
   const quiet = [...raw.filter(v => !v.photos.every(p => used.has(p))), ...whole.filter(v => v.home && banned(v))];
 
-  const stops = kept.map(v => makeStop(v, edits, lap)).filter(s => s.shown.length || s.home);
+  const stops = kept.map(v => makeStop(v, edits, lap, away.length > 0)).filter(s => s.shown.length || s.home || s.stays);
   stops.forEach((s, i) => {
     if (!i) return;
     // A choice made for a stop now inside a bigger one must not take over the bigger one's journey.
     const near = s.photos.find(p => edits.legs?.[p.id] && p.t! - s.photos[0].t! < 2 * HOUR);
-    const chosen = near ? edits.legs![near.id] : edits.legs?.[s.key], from = stops[i - 1];
-    s.by = chosen ?? guessMode(from, s, !!from.country && !!s.country && from.country !== s.country);
+    const chosen = edits.legs?.[s.key] ?? (near && edits.legs![near.id]), from = stops[i - 1], out = stops[i - 2];
+    // However you went there is how you came back, unless you say otherwise.
+    const back = s.home && !from.guessed && !from.home && out?.home && out.lat === s.lat && out.lon === s.lon ? from.by : undefined;
+    s.by = chosen ?? back ?? guessMode(from, s, !!from.country && !!s.country && from.country !== s.country);
     s.guessed = !chosen;
   });
   // A stop with every photo switched off still has to be reachable in the editor.
-  const empty = kept.map(v => makeStop(v, edits, lap)).filter(s => !s.shown.length && !s.home);
+  const empty = kept.map(v => makeStop(v, edits, lap)).filter(s => !s.shown.length && !s.home && !s.stays);
   return {
     stops, quiet: [...quiet.map(v => makeStop(v, edits, lap)), ...empty], total: inRange.length,
     autoTarget, maxTarget: pool.length, from, to,
-    title: edits.title || autoTitle(stops), homes: based || edits.homes ? homes : [],
+    title: edits.title || (edits.born !== undefined && stops.length ? `${yearOf(edits.born)} to ${yearOf(stops.at(-1)!.span![1])}` : autoTitle(stops)), homes: based || edits.homes ? homes : [],
   };
 }
 

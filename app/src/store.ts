@@ -37,5 +37,6 @@ export async function load(): Promise<{ photos: Photo[]; edits: Edits | null }> 
 }
 export const saveSongs = (songs: Song[]) => guard(tx('meta', 'readwrite', s => { s.put(songs, 'songs'); }));
 export async function loadSongs(): Promise<Song[]> { try { return (await tx<Song[]>('meta', 'readonly', s => s.get('songs'))) ?? []; } catch { return []; } }
+export async function savedEdits(): Promise<Edits | null> { try { return (await tx<Edits>('meta', 'readonly', s => s.get('edits'))) ?? null; } catch { return null; } }
 export async function countSaved() { try { return (await tx<number>('photos', 'readonly', s => s.count())) ?? 0; } catch { return 0; } }
 export const clear = () => guard(Promise.all([tx('photos', 'readwrite', s => { s.clear(); }), tx('meta', 'readwrite', s => { s.clear(); })]));

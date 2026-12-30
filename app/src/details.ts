@@ -2,7 +2,7 @@ import { dateRange } from './dates';
 import { h, plural } from './dom';
 import { thumbUrl } from './images';
 import { applyAnswer, likelyPlaces, type Answer, type Group } from './missing';
-import { countries, countryName, mainTown, placeLabel, search, type Place } from './places';
+import { countries, countryName, mainTown, placeLabel, search } from './places';
 import { isPlaced } from './trip';
 import type { Photo } from './types';
 import { km } from './geo';
@@ -11,23 +11,34 @@ let uid = 0;
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const TIMES: [string, string][] = [['', 'Any time'], ['8', 'Morning'], ['12', 'Midday'], ['15', 'Afternoon'], ['19', 'Evening'], ['22', 'Night']];
 
-export function placeField(onPick: () => void) {
+/** A place already used elsewhere, offered before anything is typed. */
+export interface Known { lat: number; lon: number; label: string }
+
+export function placeField(onPick: () => void, recent: Known[] = []) {
   let picked: Answer['place'], touched = true;
   const id = 'where' + ++uid;
   const country = h('select', { id: id + 'c', onchange: () => { input.value = ''; picked = undefined; usual(); onPick(); } }, h('option', { value: '' }, 'Any country'), countries().map(c => h('option', { value: c.cc }, c.name)));
   const input = h('input', { id, type: 'text', autocomplete: 'off', placeholder: 'Start typing a town or city', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': id + 'l', 'aria-autocomplete': 'list' });
   const list = h('ul', { id: id + 'l', className: 'list', role: 'listbox', hidden: true });
-  let hits: Place[] = [], at = -1;
+  let hits: Known[] = [], at = -1;
   // A country alone is a fair answer: use its biggest town, under the country's name.
   const usual = () => { const t = country.value && mainTown(country.value); if (t) picked = { lat: t.lat, lon: t.lon, label: countryName(t.cc) }; touched = true; };
   const show = (open: boolean) => { list.hidden = !open; input.setAttribute('aria-expanded', String(open)); };
   const mark = () => { [...list.children].forEach((li, i) => li.setAttribute('aria-selected', String(i === at))); if (at >= 0) { input.setAttribute('aria-activedescendant', `${id}o${at}`); list.children[at].scrollIntoView({ block: 'nearest' }); } else input.removeAttribute('aria-activedescendant'); };
-  const choose = (p: Place) => { picked = { lat: p.lat, lon: p.lon, label: placeLabel(p) }; touched = true; input.value = picked.label; show(false); onPick(); };
+  const choose = (p: Known) => { picked = { lat: p.lat, lon: p.lon, label: p.label }; touched = true; input.value = picked.label; show(false); onPick(); };
+  const fill = (none: string) => {
+    list.replaceChildren(...(hits.length ? hits.map((p, i) => h('li', { id: `${id}o${i}`, role: 'option', onpointerdown: (e: Event) => { e.preventDefault(); choose(p); } }, p.label)) : [h('li', {}, none)]));
+    show(hits.length > 0 || !!input.value.trim()); mark();
+  };
+  // Nothing typed yet: offer the places already used.
+  const offer = () => { if (!input.value.trim() && recent.length) { hits = recent; at = -1; fill(''); } };
+  input.addEventListener('focus', offer); input.addEventListener('click', offer);
   input.addEventListener('input', () => {
     picked = undefined; touched = true; if (!input.value.trim()) usual();
-    hits = search(input.value, country.value); at = hits.length ? 0 : -1;
-    list.replaceChildren(...(hits.length ? hits.map((p, i) => h('li', { id: `${id}o${i}`, role: 'option', onpointerdown: (e: Event) => { e.preventDefault(); choose(p); } }, placeLabel(p))) : [h('li', {}, 'No town by that name. Try a bigger one nearby.')]));
-    show(!!input.value.trim()); mark(); onPick();
+    if (!input.value.trim() && recent.length) { offer(); onPick(); return; }
+    const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(), used = recent.filter(r => plain(r.label).startsWith(plain(input.value.trim())));
+    hits = [...used, ...search(input.value, country.value).map(p => ({ lat: p.lat, lon: p.lon, label: placeLabel(p) })).filter(p => !used.some(u => u.label === p.label || km(u, p) < 3))].slice(0, 8); at = hits.length ? 0 : -1;
+    fill('No town by that name. Try a bigger one nearby.'); onPick();
   });
   input.addEventListener('keydown', e => {
     if (list.hidden) return;
@@ -69,7 +80,7 @@ function dateField(onPick: () => void) {
   };
 }
 
-export interface Ask { /** Name of the place already known, if any. */ here: string; group: Group; all: Photo[]; title: string; intro?: string; skip: string; onSave: (undo: () => void) => void; onSkip: () => void; onClose: () => void }
+export interface Ask { recent?: Known[]; /** Name of the place already known, if any. */ here: string; group: Group; all: Photo[]; title: string; intro?: string; skip: string; onSave: (undo: () => void) => void; onSkip: () => void; onClose: () => void }
 
 /** One batch of photos, two questions: where, and when. */
 export function askDetails(dialog: HTMLDialogElement, ask: Ask) {
@@ -81,7 +92,7 @@ export function askDetails(dialog: HTMLDialogElement, ask: Ask) {
     save.disabled = !chosen.size || (!place && !date);
     save.textContent = one ? 'Save' : chosen.size === group.photos.length ? `Save for all ${chosen.size}` : `Save for ${plural(chosen.size, 'photo')}`;
   };
-  const where = placeField(() => refresh()), when = dateField(() => refresh());
+  const where = placeField(() => refresh(), ask.recent), when = dateField(() => refresh());
   const first = group.photos[0];
 
   const places = group.place ? likelyPlaces(group.photos, ask.all, label) : [];

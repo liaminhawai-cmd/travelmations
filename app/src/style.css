@@ -146,6 +146,13 @@ dialog header h2 { flex: 1; }
 .lived b { display: block; font-size: 18px; line-height: 1.2; }
 .lived span { font-size: 15px; color: var(--soft); }
 .homeform { display: grid; gap: 10px; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.homeform { background: #eef3f8; border-radius: 8px; padding: 14px; }
+.homeform .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.homeform .problem { margin: 0; color: #a82412; font-weight: 600; }
+.homeform .problem:empty { display: none; }
+.lived.gap { border: 2px dashed #9fb0c3; border-radius: 8px; padding: 8px 10px; }
+@media (max-width: 560px) { .homeform .pair { grid-template-columns: 1fr; } }
 .tick { display: flex; gap: 8px; align-items: center; }
 .tick input { width: 20px; height: 20px; }
 .homes .row { display: flex; flex-wrap: wrap; gap: 8px; }

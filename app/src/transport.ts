@@ -84,12 +84,20 @@ export function drawHouse(x: CanvasRenderingContext2D) {
   x.fillStyle = INK; x.fillRect(-4.5, 4, 9, 14);
 }
 
-export function vehicleIcon(mode: Mode | 'home', size = 30): HTMLCanvasElement {
+/** A map pin, for somewhere with no photos. */
+function drawPin(x: CanvasRenderingContext2D) {
+  x.lineJoin = 'round'; x.strokeStyle = INK; x.lineWidth = 3.4;
+  x.beginPath(); x.moveTo(0, 22); x.bezierCurveTo(-6, 11, -15, 4, -15, -7); x.arc(0, -7, 15, Math.PI, 0); x.bezierCurveTo(15, 4, 6, 11, 0, 22); x.closePath();
+  x.stroke(); x.fillStyle = '#ff4b33'; x.fill(); x.beginPath(); x.arc(0, -7, 5.500, 0, 7); x.fillStyle = '#fff'; x.fill();
+}
+
+export function vehicleIcon(mode: Mode | 'home' | 'place', size = 30): HTMLCanvasElement {
   const c = document.createElement('canvas'), d = Math.min(3, devicePixelRatio || 1);
   c.width = c.height = size * d; c.style.width = c.style.height = size + 'px'; c.setAttribute('aria-hidden', 'true');
   const x = c.getContext('2d')!;
   x.translate(c.width / 2, c.height / 2); x.scale((size * d) / 54, (size * d) / 54);
   if (mode === 'home') { drawHouse(x); return c; }
+  if (mode === 'place') { drawPin(x); return c; }
   if (turns(mode) && mode !== 'none') x.rotate(Math.PI / 4);
   drawVehicle(x, mode);
   return c;

@@ -26,6 +26,8 @@ export interface Photo {
   view?: Blob;
   /** Only a small copy was made, because there are thousands of these. Redone at full size if chosen. */
   lite?: boolean;
+  /** Not a photo: stands in for one end of a stay typed in by hand. */
+  ghost?: boolean;
   /** The original, kept only until it has been resized. */
   file?: File;
 }
@@ -43,7 +45,15 @@ export interface Home {
   country: string;
   /** Travelling, with nowhere to go back to. */
   none?: boolean;
+  /** A stretch still to be filled in. Always goes with none. */
+  open?: boolean;
+  /** Only the year is known. */
+  rough?: boolean;
+  id?: string;
 }
+
+/** Somewhere you went, typed in by hand. */
+export interface Stay { id: string; lat: number; lon: number; label: string; from: number; to: number; precision: Precision }
 
 /** Everything the user changed, kept apart from the photos so it can be undone or reset. */
 export interface Edits {
@@ -56,6 +66,11 @@ export interface Edits {
   /** How closely photos follow the music, 0 to 1. */
   sync?: number;
   volume?: number;
+  /** When the story starts, which can be long before the first photo. */
+  born?: number;
+  /** How much of that date was given. */
+  bornAs?: 'year' | 'month' | 'day';
+  stays?: Stay[];
   /** Where home was. Unset means work it out, empty means there was none. */
   homes?: Home[];
   /** Km within which photos are one stop, if not automatic. */
@@ -80,10 +95,17 @@ export interface Visit {
   home?: boolean;
   key?: string;
   place?: { name: string; country: string };
+  /** Home for the first time, rather than back from a trip, and the years it covers. */
+  lived?: boolean;
+  label?: string;
+  /** From when to when. */
+  span?: [number, number];
 }
 
 export interface Stop extends Visit {
   key: string;
+  /** The hand-made stays in it. */
+  stays?: string[];
   name: string;
   country: string;
   dates: string;

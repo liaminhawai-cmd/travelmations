@@ -11,7 +11,7 @@ export interface Packed {
   songs: { file: string; duration: number }[]; music?: Music;
   /** Pictures, songs and map tiles by name, as data: addresses. */
   files: Record<string, string>;
-  stops: { name: string; country: string; dates: string; lat: number; lon: number; count: number; by: Mode; home?: boolean; path?: [number, number][]; shown: { file: string; aspect: number; size: Size }[] }[];
+  stops: { name: string; country: string; dates: string; lat: number; lon: number; count: number; by: Mode; home?: boolean; lived?: boolean; stays?: string[]; span?: [number, number]; path?: [number, number][]; shown: { file: string; aspect: number; size: Size }[] }[];
 }
 
 /** Not fetch: a page opened straight from disk may not be allowed to fetch even its own data. */

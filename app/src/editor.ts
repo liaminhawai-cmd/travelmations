@@ -48,7 +48,7 @@ export class Editor {
       h('header', {}, h('h2', {}, 'Edit the trip'), h('button', { id: 'ed-undo', disabled: !host.canUndo(), onclick: () => host.undo() }, 'Undo'), h('button', { id: 'ed-close', onclick: () => host.close() }, 'Done')),
       missing ? h('p', {}, h('button', { id: 'ed-missing', className: 'warn', onclick: () => host.fixMissing() }, `${plural(missing, 'photo')} still ${missing === 1 ? 'needs' : 'need'} a place or date`)) : null,
       h('label', { htmlFor: 'ed-title' }, 'Title', title),
-      h('div', { className: 'pair' }, h('label', { htmlFor: 'ed-from' }, 'From', from), h('label', { htmlFor: 'ed-to' }, 'To', to)),
+      t.total > 0 && h('div', { className: 'pair' }, h('label', { htmlFor: 'ed-from' }, 'From', from), h('label', { htmlFor: 'ed-to' }, 'To', to)),
       t.maxTarget > 1 ? h('label', { htmlFor: 'ed-stops' }, t.homes.length ? 'Stops away from home: ' : 'Number of stops: ', out, range) : null,
       h('h3', {}, 'Stops'),
       ...t.stops.map(s => this.stop(s, true)),
@@ -62,7 +62,7 @@ export class Editor {
         ? h('div', { className: 'row' }, h('button', { id: 'ed-yes', className: 'main', onclick: () => { this.sure = false; host.startOver(); } }, 'Remove every photo'), h('button', { onclick: () => { this.sure = false; this.render(); } }, 'Keep them'))
         : h('button', { id: 'ed-over', onclick: () => { this.sure = true; this.render(); $('ed-yes').focus(); } }, 'Clear this trip'),
       h('p', { className: 'note' }, 'Imagery: NASA Blue Marble. Borders: Natural Earth. Town names: GeoNames, CC BY 4.0.'),
-    ].filter(e => e !== null));
+    ].filter(e => e !== null && e !== false) as Node[]);
     panel.scrollTop = top;
     if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   }
@@ -73,7 +73,7 @@ export class Editor {
       this.open = open ? null : s.key; this.limit = PAGE;
       if (!open && on) host.select(null, s);
       this.render();
-    } }, cover ? h('img', { src: thumbUrl(cover) || undefined, alt: '' }) : vehicleIcon('home', 40), h('div', {}, h('b', {}, s.name), h('span', {}, s.dates)), h('span', {}, !s.photos.length ? '' : on ? `${s.shown.length} of ${s.photos.length}` : plural(s.photos.length, 'photo')));
+    } }, cover ? h('img', { src: thumbUrl(cover) || undefined, alt: '' }) : vehicleIcon(s.home ? 'home' : 'place', 40), h('div', {}, h('b', {}, s.name), h('span', {}, s.dates)), h('span', {}, !s.photos.length ? '' : on ? `${s.shown.length} of ${s.photos.length}` : plural(s.photos.length, 'photo')));
     if (!open) return h('div', { className: 'place' }, head);
 
     const shown = new Map(s.shown.map(x => [x.photo.id, x.size])), sel = s.photos.find(p => p.id === host.selected());

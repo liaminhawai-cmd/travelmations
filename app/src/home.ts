@@ -67,4 +67,29 @@ export function homeAt(homes: Home[], wall: number): number {
   homes.forEach((h, i) => { if (h.from === null || h.from <= wall) at = i; });
   return at;
 }
-export const sortHomes = (homes: Home[]) => [...homes].sort((a, b) => (a.from ?? -Infinity) - (b.from ?? -Infinity)).map((h, i) => (i ? h : { ...h, from: null }));
+
+const start = (h: Home) => h.from ?? -Infinity;
+const same = (a: Home, b: Home) => (a.none || b.none ? !!a.none && !!b.none && !!a.open === !!b.open : a.lat === b.lat && a.lon === b.lon);
+export const newId = () => Math.random().toString(36).slice(2, 9);
+/** A date, and whether only its year is known. */
+export interface When { t: number; rough?: boolean }
+
+/** Sets where home was for a stretch of time. Whatever was there before or after it stays put. */
+export function paint(homes: Home[], h: Omit<Home, 'from' | 'rough'>, from: When | null, until: When | null): Home[] {
+  const F = from?.t ?? -Infinity, U = until?.t ?? Infinity;
+  const kept = homes.filter(x => start(x) < F || start(x) >= U);
+  const out: Home[] = [...kept, { ...h, id: h.id ?? newId(), from: from?.t ?? null, rough: from?.rough }];
+  if (until && !kept.some(x => start(x) === U)) {
+    const under = homes[homeAt(homes, U)];
+    out.push(under ? { ...under, id: newId(), from: U, rough: until.rough } : { from: U, rough: until.rough, lat: 0, lon: 0, name: '', country: '', none: true, open: true });
+  }
+  out.sort((a, b) => start(a) - start(b));
+  return out.filter((x, i) => !i || !same(x, out[i - 1]));
+}
+
+/** Changes one home in the list. Moving its end moves the start of the next. */
+export function repaint(homes: Home[], i: number, h: Omit<Home, 'from' | 'rough'>, from: When | null, until: When | null): Home[] {
+  const rest = homes.filter((_, k) => k !== i), next = homes[i + 1];
+  if (next && until && until.t < start(next)) rest[i] = { ...next, from: until.t, rough: until.rough };
+  return paint(rest, { ...h, id: h.id ?? homes[i].id }, from, until);
+}
