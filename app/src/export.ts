@@ -4,7 +4,7 @@ import type { Song } from './music';
 import { SOUND_RATE, frameSize, plan, type Quality, type Shape } from './presets';
 import { tilesFor, Earth } from './earth';
 import { Player } from './player';
-import { buildTimeline, type Music } from './timeline';
+import { buildTimeline, type Music, type Style } from './timeline';
 import type { Trip } from './trip';
 import type { Photo } from './types';
 import type { Packed } from './viewer';
@@ -15,7 +15,7 @@ export interface Made { blob: Blob; name: string }
 const fileName = (title: string, ext: string) => (title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Trip') + '.' + ext;
 
 /** What to play and how to cut to it. */
-export interface Look { speed: number; plain: boolean; songs: Song[]; music?: Music }
+export interface Look extends Style { speed: number; plain: boolean; songs: Song[]; music?: Music }
 
 /** The playlist as one stretch of sound, going round to fill the time and fading out at the end. */
 async function mixdown(songs: Song[], seconds: number, fade: boolean): Promise<AudioBuffer> {
@@ -39,7 +39,7 @@ function slice(b: AudioBuffer, from: number, to: number) {
 }
 
 export async function makeVideo(trip: Trip, o: Look & { quality: Quality; shape: Shape }, progress: Progress, signal: AbortSignal): Promise<Made> {
-  const tl = buildTimeline(trip.stops, o.music), seconds = tl.dur / o.speed, { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
+  const tl = buildTimeline(trip.stops, o.music, o), seconds = tl.dur / o.speed, { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
   if (typeof VideoEncoder === 'undefined') throw new Error('This browser cannot make videos. Use a current Chrome, Edge or Safari, or export a web page instead.');
   // H.264 plays on everything. At 4K the newer ones look far better for the same size.
   const mp4 = await getFirstEncodableVideoCodec(o.quality === 'uhd' ? ['hevc', 'avc'] : ['avc', 'hevc'], { width, height, bitrate });
@@ -132,11 +132,14 @@ export async function makePage(trip: Trip, o: Look, progress: Progress, signal: 
   }
   for (const [i, s] of o.songs.entries()) jobs.push(async () => { files['song' + i] = await dataUri(await squeeze(s)); });
   for (const [i, job] of jobs.entries()) { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); await job(); progress(i / jobs.length); }
+  const areas: Packed['areas'] = {};
+  for (const s of trip.stops) for (const a of [s.within?.state, s.within?.town]) if (a) areas[a.id] = a.polys;
   const packed: Packed = {
-    title: trip.title, speed: o.speed, plain: o.plain, files,
+    areas,
+    title: trip.title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, files,
     songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), music: o.music && { ...o.music, offset: 0 },
     // Two decimals is about a kilometre: enough for a globe, not enough to find a front door.
-    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, home: s.home, lived: s.lived, stays: s.stays && ['1'], span: s.span?.map(t => Date.UTC(new Date(t).getUTCFullYear(), 6)) as [number, number], path: s.path?.map(([x, y], i, l) => (i && i < l.length - 1 ? [x, y] : [+x.toFixed(2), +y.toFixed(2)]) as [number, number]), shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length || s.home || s.stays),
+    stops: trip.stops.map(s => ({ name: s.name, country: s.country, dates: s.dates, lat: +s.lat.toFixed(2), lon: +s.lon.toFixed(2), count: s.photos.length, by: s.by, note: s.note, home: s.home, lived: s.lived, state: s.within?.state?.id, town: s.within?.town?.id, stays: s.stays && ['1'], span: s.span?.map(t => Date.UTC(new Date(t).getUTCFullYear(), 6)) as [number, number], path: s.path?.map(([x, y], i, l) => (i && i < l.length - 1 ? [x, y] : [+x.toFixed(2), +y.toFixed(2)]) as [number, number]), shown: s.shown.filter(x => files[names.get(x.photo)!]).map(x => ({ file: names.get(x.photo)!, aspect: +x.photo.aspect.toFixed(3), size: x.size })) })).filter(s => s.shown.length || s.home || s.stays),
   };
   const script = await text('./assets/viewer.js'), esc = trip.title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">

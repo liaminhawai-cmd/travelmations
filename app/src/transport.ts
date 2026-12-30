@@ -3,12 +3,12 @@ import { km } from './geo';
 import { landmass } from './geography';
 import type { Mode, Visit } from './types';
 
-export const MODES: Record<Mode, { label: string; verb: string; colour: string; dash?: number[] }> = {
-  plane: { label: 'Plane', verb: 'Flying to', colour: '#ff4b33' },
-  car: { label: 'Car', verb: 'Driving to', colour: '#ffc233' },
-  train: { label: 'Train', verb: 'Train to', colour: '#c58bff' },
-  bus: { label: 'Bus', verb: 'Bus to', colour: '#5fd38a' },
-  ferry: { label: 'Ferry', verb: 'Ferry to', colour: '#48d3ff', dash: [7, 6] },
+export const MODES: Record<Mode, { label: string; verb: string; colour: string; /** On the simple map. */ simple?: string; dash?: number[] }> = {
+  plane: { label: 'Plane', verb: 'Flying to', colour: '#ff4b33', simple: '#ffb347' },
+  car: { label: 'Car', verb: 'Driving to', colour: '#ffc233', simple: '#d79bff' },
+  train: { label: 'Train', verb: 'Train to', colour: '#c58bff', simple: '#ff6b6b' },
+  bus: { label: 'Bus', verb: 'Bus to', colour: '#5fd38a', simple: '#8ee36b' },
+  ferry: { label: 'Ferry', verb: 'Ferry to', colour: '#48d3ff', simple: '#4fd1ff', dash: [7, 6] },
   bike: { label: 'Bicycle', verb: 'Riding to', colour: '#ff9bd0', dash: [2, 6] },
   walk: { label: 'On foot', verb: 'Walking to', colour: '#ffffff', dash: [2, 6] },
   none: { label: 'No line', verb: 'Next,', colour: 'transparent' },

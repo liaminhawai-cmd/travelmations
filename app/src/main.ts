@@ -12,6 +12,7 @@ import { Player } from './player';
 import { hasLife, known } from './life';
 import { drawRoute } from './route';
 import { plot } from './plot';
+import { askName, isName } from './unlock';
 import { loadWorld } from './geography';
 import { MODES, vehicleIcon } from './transport';
 import { PLACES, samplePhotos } from './sample';
@@ -37,6 +38,7 @@ function view(v: View) {
   document.body.dataset.view = v;
   $('work').hidden = v !== 'work';
   if (v !== 'play') { editing(false); music(false); }
+  $('leave').textContent = isSample ? 'Leave the sample' : 'Home';
   // Resizing photos needs the processor more than the backdrop does.
   if (v === 'work') player.pause();
   measure();
@@ -46,7 +48,7 @@ const measure = () => { player.bottom = document.body.dataset.view === 'play' &&
 new ResizeObserver(measure).observe($('bar'));
 
 /** What was kept from last time: photos, or a timeline typed in without any. */
-async function saved() { const [n, e] = await Promise.all([store.countSaved(), store.savedEdits()]); return n || hasLife(e) ? { n } : null; }
+async function saved() { if (!isSample && something()) return { n: photos.length }; const [n, e] = await Promise.all([store.countSaved(), store.savedEdits()]); return n || hasLife(e) ? { n } : null; }
 const something = () => photos.length > 0 || hasLife(edits);
 
 function landing() {
@@ -75,8 +77,8 @@ const missingCount = () => photos.filter(p => p.lat === null || p.t === null).le
 const cut = (offset = sound.offset): Music | undefined => (songs.length ? { score: scoreOf(songs), sync: edits.sync ?? DEFAULT_SYNC, speed: edits.speed ?? 1, offset } : undefined);
 /** After the pace changes, the moment that shows what was showing. */
 function samePlace(a: Timeline, b: Timeline, t: number) {
-  const i = a.segs.indexOf(segAt(a, t)), s = a.segs[i], to = b.segs[i];
-  return a.segs.length === b.segs.length && s && to ? to.t0 + Math.min(1, (t - s.t0) / s.dur) * to.dur : Math.min(t, b.dur);
+  const s = segAt(a, t), flat = (x: Timeline) => x.segs.filter(o => o.kind !== 'unfold'), from = flat(a), to = flat(b)[s.kind === 'unfold' ? from.findLastIndex(o => o.t0 < s.t0) : from.indexOf(s)];
+  return from.length === flat(b).length && s && to ? to.t0 + Math.min(1, (t - s.t0) / s.dur) * to.dur : Math.min(t, b.dur);
 }
 
 let routing: Promise<void> | null = null;
@@ -85,17 +87,18 @@ function rebuild() {
   const anchor = player.selected ?? (seg?.kind === 'stop' ? seg.spreads.find(s => player.time < s.t0 + s.dur)?.items[0]?.photo.id : undefined);
   const wasPlaying = player.playing;
   trip = buildTrip(photos, edits, lap);
+  player.plain = !!edits.plain; $('simple').setAttribute('aria-pressed', String(!!edits.plain)); $('unfold').setAttribute('aria-pressed', String(!!edits.unfold));
   player.speed = edits.speed ?? 1; sound.volume = edits.volume ?? 0.8; ($('speed') as HTMLSelectElement).value = String(player.speed);
   sharpen();
   const now = trip;
   routing = plot(trip.stops);
-  routing?.then(() => { if (trip !== now) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(); });
-  const old = player.tl, tl = buildTimeline(trip.stops, cut());
+  routing?.then(() => { if (trip !== now) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(true); });
+  const old = player.tl, from = player.time, tl = buildTimeline(trip.stops, cut(), edits);
   player.mode = 'trip';
   player.set(trip.stops, tl, trip.title);
   const t = anchor ? findPhoto(tl, anchor) : null;
   if (t !== null && !wasPlaying) player.time = t;
-  else if (seg && old.dur) player.time = samePlace(old, tl, player.time);
+  else if (seg && old.dur) player.time = samePlace(old, tl, from);
   if (anchor && player.selected && t === null) player.selected = null;
   drawTrack(); editor.render(); tick(); tools();
   const n = missingCount();
@@ -207,6 +210,8 @@ async function restore() {
   return { photos: saved.photos, edits: { ...fresh(), ...(saved.edits ?? {}) } };
 }
 async function resume() {
+  // Only went to the front page and back.
+  if (!isSample && something()) { view('play'); rebuild(); begin(); return; }
   view('work'); progress('Opening your trip', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
   reset();
@@ -221,6 +226,19 @@ async function life() {
   if (isSample || !something()) reset();
   if (!something() && await saved()) ({ photos, edits } = await restore());
   view('play'); rebuild(); going = true; showRoute();
+}
+/** A journey kept under a password. It brings its own settings, and any photos already here go into it. */
+async function unlocked(journey: Partial<Edits>) {
+  view('work'); progress('Opening the journey', 0.5);
+  await Promise.all([loadPlaces(), loadWorld()]);
+  if (isSample || !something()) reset();
+  if (!something() && await saved()) ({ photos, edits } = await restore());
+  const before = JSON.stringify(edits);
+  // What was typed in about someone else's places makes no sense here. What was done to photos still does.
+  edits = { ...fresh(), pick: edits.pick, size: edits.size, sync: edits.sync, volume: edits.volume, ...journey };
+  remember(() => { edits = JSON.parse(before); });
+  save(); view('play'); rebuild(); begin();
+  toast(photos.length ? 'Your photos are in place.' : 'Now add photos. Each one opens at the place it was taken.', 9000);
 }
 async function sample() {
   view('work'); progress('Drawing a sample trip', 0.4);
@@ -300,7 +318,6 @@ const editor = new Editor({
   },
   details, fixMissing: () => fixMissing(() => {}), close: () => editing(false),
   startOver: () => { reset(); songs = []; sound.set([]); store.clear().then(() => view('home')); },
-  plain: on => { if (on !== undefined) { player.plain = on; player.draw(); } return player.plain; },
 });
 function editing(on: boolean) {
   if (on) music(false);
@@ -339,17 +356,21 @@ new ResizeObserver(() => tools()).observe($('stage'));
 
 // ---------- timeline ----------
 function drawTrack() {
+  let marked = -Infinity;
   const { segs, dur } = player.tl, pc = (t: number) => (t / dur) * 100 + '%';
   $('segs').replaceChildren(...segs.flatMap(s => {
     if (s.kind === 'fly') { const e = h('div', { className: 'seg fly' }); e.style.left = pc(s.t0); e.style.width = pc(s.dur); return [e]; }
     if (s.kind !== 'stop') return [];
     const stop = trip.stops[s.stop], n = Math.max(1, Math.min(stop.shown.length, Math.round(((s.dur / dur) * $('track').clientWidth) / 42)));
-    const e = h('div', { className: 'seg stop' }, stop.shown.length ? Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })) : [vehicleIcon(stop.home ? 'home' : 'place', 26)]);
+    const e = h('div', { className: 'seg stop' }, stop.shown.length ? Array.from({ length: n }, (_, i) => h('img', { src: thumbUrl(stop.shown[Math.floor((i * stop.shown.length) / n)].photo) || undefined, alt: '' })) : (s.dur / dur) * $('track').clientWidth < 16 ? [] : [vehicleIcon(stop.home ? 'home' : 'place', 26)]);
     e.style.left = pc(s.t0); e.style.width = pc(s.dur);
-    const name = h('div', { className: 'name' }, stop.name);
+    // Hundreds of names will not fit, so a long story is marked off in years instead.
+    const year = (i: number) => Math.floor(new Date(trip.stops[i]?.span?.[0] ?? 0).getUTCFullYear() / 5) * 5;
+    if (trip.stops.length > 60) { const x = (s.t0 / dur) * $('track').clientWidth; if (s.stop && (year(s.stop) === year(s.stop - 1) || x - marked < 42)) return [e]; marked = x; }
+    const name = h('div', { className: 'name' }, trip.stops.length > 60 ? String(new Date(stop.span![0]).getUTCFullYear()) : stop.name);
     name.dataset.stop = String(s.stop);
     const after = segs.find(o => o.kind === 'stop' && o.t0 > s.t0);
-    name.style.left = pc(s.t0); name.style.width = `calc(${pc((after?.t0 ?? dur) - s.t0)} - 8px)`;
+    name.style.left = pc(s.t0); if (trip.stops.length <= 60) name.style.width = `calc(${pc((after?.t0 ?? dur) - s.t0)} - 8px)`;
     return [e, name];
   }));
   $('track').setAttribute('aria-valuemax', String(Math.round(dur)));
@@ -362,7 +383,7 @@ function tick() {
   if (player.mode !== 'trip' || !player.tl.dur) return;
   $('head').style.left = (player.time / player.tl.dur) * 100 + '%';
   const seg = segAt(player.tl, player.time), i = seg.kind === 'stop' ? seg.stop : -1;
-  const label = seg.kind === 'stop' ? trip.stops[i].name : seg.kind === 'fly' ? `${MODES[trip.stops[seg.to].by].verb} ${trip.stops[seg.to].name}` : trip.title;
+  const label = seg.kind === 'stop' ? trip.stops[i].name : seg.kind === 'unfold' && seg.words ? seg.words : seg.kind === 'fly' ? `${MODES[trip.stops[seg.to].by].verb} ${trip.stops[seg.to].name}` : trip.title;
   $('play').textContent = player.playing ? 'Pause' : player.time >= player.tl.dur - 0.05 ? 'Replay' : 'Play';
   if ($('now').textContent !== label) $('now').textContent = label;
   const track = $('track');
@@ -468,14 +489,18 @@ $('sample').onclick = () => sample();
 $('life').onclick = () => life();
 $('resume').onclick = () => resume();
 $('play').onclick = () => { player.toggle(); tools(); };
+/** Back to the front page. Your own trip waits there, the sample is thrown away. */
+$('leave').onclick = () => { player.pause(); player.selected = null; tools(); if (isSample) reset(); $('toast').hidden = true; view('home'); };
 $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
-$('export').onclick = async () => { player.pause(); music(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, songs, music: cut(0) }); };
+$('export').onclick = async () => { player.pause(); music(false); await routing; askExport($('out') as HTMLDialogElement, { trip, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, songs, music: cut(0) }); };
 $('speed').onchange = () => { const v = +($('speed') as HTMLSelectElement).value; edits.speed = v === 1 ? undefined : v; player.speed = v; save(); if (songs.length) rebuild(); };
 let going = false;
 $('way').onclick = () => { going = player.playing; music(false); editing(false); player.pause(); tools(); showRoute(); };
-function showRoute() { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!trip.stops.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }); }
+function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!trip.stops.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
+$('simple').onclick = () => change(e => { e.plain = !e.plain || undefined; });
+$('unfold').onclick = () => { change(e => { e.unfold = !e.unfold || undefined; }); toast(edits.unfold ? 'The globe opens out flat after every ten years, and at the end.' : 'The globe stays round.', 4000); };
 $('tunes').onclick = () => music(!!$('music').hidden);
 
 let depth = 0;
@@ -484,6 +509,16 @@ addEventListener('dragenter', e => { if (carries(e)) { depth++; $('over').hidden
 addEventListener('dragleave', e => { if (carries(e) && --depth <= 0) { depth = 0; $('over').hidden = true; } });
 addEventListener('dragover', e => { if (carries(e)) e.preventDefault(); });
 addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); ($('route') as HTMLDialogElement).close(); const got = await fromDrop(e.dataTransfer!), tunes = got.filter(f => AUDIO.test(f.path)); if (tunes.length && tunes.length === got.length) addSongs(tunes.map(f => f.file)); else add(got); });
+
+$('mark').onclick = () => askName($('open') as HTMLDialogElement, '', unlocked);
+let typed = '';
+addEventListener('keydown', async e => {
+  if (document.body.dataset.view === 'work' || document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || (e.target as HTMLElement).matches?.('input, select')) { typed = ''; return; }
+  if (!/^\p{L}$/u.test(e.key)) return;
+  typed = (typed + e.key).slice(-3);
+  const word = typed;
+  if (word.length === 3 && await isName(word)) { typed = ''; player.pause(); askName($('open') as HTMLDialogElement, word, unlocked); }
+});
 
 addEventListener('keydown', e => {
   if (document.body.dataset.view !== 'play' || document.querySelector('dialog[open]')) return;

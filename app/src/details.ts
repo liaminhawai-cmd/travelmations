@@ -14,11 +14,14 @@ const TIMES: [string, string][] = [['', 'Any time'], ['8', 'Morning'], ['12', 'M
 /** A place already used elsewhere, offered before anything is typed. */
 export interface Known { lat: number; lon: number; label: string }
 
-export function placeField(onPick: () => void, recent: Known[] = []) {
+/** `onYear` lets the year be typed after the town, as in "Paris 1992". */
+export function placeField(onPick: () => void, recent: Known[] = [], onYear?: (year: number) => void) {
   let picked: Answer['place'], touched = true;
   const id = 'where' + ++uid;
-  const country = h('select', { id: id + 'c', onchange: () => { input.value = ''; picked = undefined; usual(); onPick(); } }, h('option', { value: '' }, 'Any country'), countries().map(c => h('option', { value: c.cc }, c.name)));
-  const input = h('input', { id, type: 'text', autocomplete: 'off', placeholder: 'Start typing a town or city', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': id + 'l', 'aria-autocomplete': 'list' });
+  const all = countries(), lands = [...new Set(recent.map(r => r.label.split(', ').at(-1)))].flatMap(n => all.filter(c => c.name === n)).slice(0, 8);
+  const country = h('select', { id: id + 'c', onchange: () => { input.value = ''; picked = undefined; usual(); onPick(); } }, h('option', { value: '' }, 'Any country'),
+    lands.length ? h('optgroup', { label: 'Used before' }, lands.map(c => h('option', { value: c.cc }, c.name))) : null, h('optgroup', { label: 'All' }, all.map(c => h('option', { value: c.cc }, c.name))));
+  const input = h('input', { id, type: 'text', autocomplete: 'off', placeholder: onYear ? 'Town or suburb, and the year if you like' : 'Start typing a town or suburb', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': id + 'l', 'aria-autocomplete': 'list' });
   const list = h('ul', { id: id + 'l', className: 'list', role: 'listbox', hidden: true });
   let hits: Known[] = [], at = -1;
   // A country alone is a fair answer: use its biggest town, under the country's name.
@@ -31,13 +34,15 @@ export function placeField(onPick: () => void, recent: Known[] = []) {
     show(hits.length > 0 || !!input.value.trim()); mark();
   };
   // Nothing typed yet: offer the places already used.
-  const offer = () => { if (!input.value.trim() && recent.length) { hits = recent; at = -1; fill(''); } };
+  const offer = () => { if (!input.value.trim() && recent.length > 8) { hits = recent; at = -1; fill(''); } };
   input.addEventListener('focus', offer); input.addEventListener('click', offer);
   input.addEventListener('input', () => {
     picked = undefined; touched = true; if (!input.value.trim()) usual();
-    if (!input.value.trim() && recent.length) { offer(); onPick(); return; }
-    const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(), used = recent.filter(r => plain(r.label).startsWith(plain(input.value.trim())));
-    hits = [...used, ...search(input.value, country.value).map(p => ({ lat: p.lat, lon: p.lon, label: placeLabel(p) })).filter(p => !used.some(u => u.label === p.label || km(u, p) < 3))].slice(0, 8); at = hits.length ? 0 : -1;
+    const y = onYear && input.value.match(/^(.*\p{L}.*?)[\s,]+((?:19|20)\d\d)\s*$/u), typed = (y ? y[1] : input.value).trim();
+    if (y) onYear!(+y[2]);
+    if (!input.value.trim()) { show(false); offer(); onPick(); return; }
+    const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(), used = recent.filter(r => plain(r.label).startsWith(plain(typed)));
+    hits = [...used, ...search(typed, country.value, 7, recent).map(p => ({ lat: p.lat, lon: p.lon, label: placeLabel(p) })).filter(p => !used.some(u => u.label === p.label || km(u, p) < 3))].slice(0, 8); at = hits.length ? 0 : -1;
     fill('No town by that name. Try a bigger one nearby.'); onPick();
   });
   input.addEventListener('keydown', e => {
@@ -47,8 +52,11 @@ export function placeField(onPick: () => void, recent: Known[] = []) {
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); show(false); }
   });
   input.addEventListener('blur', () => { show(false); if (!picked && hits[at] && input.value.trim()) choose(hits[at]); });
+  // The ones used before are a tap away, with nothing to open or type.
+  const quick = recent.length ? h('div', { className: 'chips', role: 'group', 'aria-label': 'Places used before' }, recent.slice(0, 8).map(r => h('button', { type: 'button', onclick: () => choose(r) }, r.label.split(', ')[0]))) : null;
   return {
-    el: h('div', { className: 'two' }, h('label', { htmlFor: id + 'c' }, 'Country', country), h('div', { className: 'combo' }, h('label', { htmlFor: id }, 'Town or city', input), list)),
+    el: h('div', { className: 'where' }, quick, h('div', { className: 'two' }, h('label', { htmlFor: id + 'c' }, 'Country', country), h('div', { className: 'combo' }, h('label', { htmlFor: id }, 'Town or city', input), list))),
+    input,
     get: () => (touched ? picked : undefined),
     set: (p: Answer['place'], touch = true) => { picked = p; touched = touch; input.value = p?.label ?? ''; country.value = ''; show(false); onPick(); },
   };

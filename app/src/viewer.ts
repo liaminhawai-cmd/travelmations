@@ -7,11 +7,13 @@ import type { Music } from './timeline';
 import type { Mode, Photo, Size, Stop } from './types';
 
 export interface Packed {
-  title: string; speed: number; plain: boolean;
+  title: string; speed: number; plain: boolean; unfold?: boolean; quick?: boolean;
   songs: { file: string; duration: number }[]; music?: Music;
   /** Pictures, songs and map tiles by name, as data: addresses. */
   files: Record<string, string>;
-  stops: { name: string; country: string; dates: string; lat: number; lon: number; count: number; by: Mode; home?: boolean; lived?: boolean; stays?: string[]; span?: [number, number]; path?: [number, number][]; shown: { file: string; aspect: number; size: Size }[] }[];
+  /** Outlines of the states and towns visited. */
+  areas: Record<string, number[][][][]>;
+  stops: { name: string; country: string; dates: string; lat: number; lon: number; count: number; by: Mode; note?: string; home?: boolean; lived?: boolean; state?: string; town?: string; stays?: string[]; span?: [number, number]; path?: [number, number][]; shown: { file: string; aspect: number; size: Size }[] }[];
 }
 
 /** Not fetch: a page opened straight from disk may not be allowed to fetch even its own data. */
@@ -23,21 +25,22 @@ function blob(uri: string): Blob {
 const trip = JSON.parse(document.getElementById('trip')!.textContent!) as Packed;
 Earth.source = async name => { const f = trip.files['earth/' + name]; if (!f) throw new Error(name); return blob(f); };
 
+const areas = new Map(Object.entries(trip.areas).map(([id, polys]) => [id, { id, polys }]));
 const stops = trip.stops.map((s, i) => ({
-  ...s, key: String(i), density: 0, photos: { length: s.count },
+  ...s, within: { state: areas.get(s.state!), town: areas.get(s.town!) }, key: String(i), density: 0, photos: { length: s.count },
   shown: s.shown.map(p => { const b = blob(trip.files[p.file]); return { size: p.size, photo: { id: p.file, aspect: p.aspect, view: b, thumb: b } as Photo }; }),
 }) as unknown as Stop);
 
 const player = new Player(document.querySelector('canvas')!);
 player.plain = trip.plain; player.speed = trip.speed; player.loop = true;
-player.set(stops, buildTimeline(stops, trip.music), trip.title);
+player.set(stops, buildTimeline(stops, trip.music, trip), trip.title);
 if (trip.songs.length) {
   const sound = new Soundtrack(), button = document.getElementById('sound')!;
   sound.set(trip.songs.map(s => ({ blob: blob(trip.files[s.file]), duration: s.duration })));
   player.sound = sound;
   const total = trip.songs.reduce((n, s) => n + s.duration, 0);
   // The song carries on round the loop, and the next lap is cut to wherever it has got to.
-  player.onLap = () => { sound.offset = (sound.offset + player.tl.dur / trip.speed) % total; player.set(stops, buildTimeline(stops, trip.music && { ...trip.music, offset: sound.offset }), trip.title); };
+  player.onLap = () => { sound.offset = (sound.offset + player.tl.dur / trip.speed) % total; player.set(stops, buildTimeline(stops, trip.music && { ...trip.music, offset: sound.offset }, trip), trip.title); };
   const check = () => { button.hidden = !sound.blocked; };
   setInterval(check, 400); check();
   addEventListener('pointerdown', () => { if (sound.blocked) { sound.retry(); setTimeout(check, 50); } });

@@ -1,10 +1,11 @@
 import { easeCubicIn, easeCubicInOut, easeCubicOut } from 'd3-ease';
-import { geoDistance, geoGraticule10, geoInterpolate, geoOrthographic, geoPath } from 'd3-geo';
+import { geoDistance, geoGraticule10, geoInterpolate, geoOrthographic, geoPath, geoProjection } from 'd3-geo';
 import { feature, mesh } from 'topojson-client';
-import { cameraAt, flight, layout, project, stopZooms, type Layout } from './camera';
+import { cameraAt, edge, flight, layout, project, stopZooms, type Fit, type Layout } from './camera';
 import { collage, type Rect } from './collage';
 import { Earth, type Camera } from './earth';
-import { countriesOf, findCountry, loadWorld, type Country, type Shape } from './geography';
+import { thin, type Area } from './areas';
+import { bound, countriesOf, findCountry, loadWorld, type Country, type Shape } from './geography';
 import { evenly, lineKm } from './network';
 import { MODES, drawHouse, drawVehicle, turns } from './transport';
 import { EARTH_KM, angle, clamp } from './geo';
@@ -15,8 +16,13 @@ import type { Mode, Photo, Stop } from './types';
 const RED = '#ff4b33', INK = '#0b1c33';
 const FONT = '"Overpass Variable", "Overpass", system-ui, sans-serif';
 
-interface Leg { by: Mode; pts: { lat: number; lon: number; h: number }[] }
+/** `far` is how far it strays from its start, and `gap` the usual distance between points, in radians. */
+interface Leg { by: Mode; pts: { lat: number; lon: number; h: number }[]; far: number; gap: number }
 function leg(a: Stop, b: Stop): Leg {
+  const { by, pts } = way(a, b), far = pts.reduce((m, p) => Math.max(m, angle(pts[0].lat, pts[0].lon, p.lat, p.lon)), 0);
+  return { by, pts, far, gap: pts.slice(1).reduce((t, p, i) => t + angle(pts[i].lat, pts[i].lon, p.lat, p.lon), 0) / Math.max(1, pts.length - 1) };
+}
+function way(a: Stop, b: Stop): Pick<Leg, 'by' | 'pts'> {
   if (b.path && b.path.length > 2) return { by: b.by, pts: evenly(b.path, Math.round(clamp(lineKm(b.path) / 1.5, 120, 900))).map(p => ({ ...p, h: 0 })) };
   const at = geoInterpolate([a.lon, a.lat], [b.lon, b.lat]), d = angle(a.lat, a.lon, b.lat, b.lon), by = b.by ?? 'plane', top = by === 'plane' ? Math.min(0.13, d * 0.16) : 0, n = 72;
   return { by, pts: Array.from({ length: n + 1 }, (_, i) => { const p = at(i / n); return { lon: p[0], lat: p[1], h: Math.sin((Math.PI * i) / n) * top }; }) };
@@ -86,7 +92,8 @@ export class Player {
   set(stops: Stop[], tl: Timeline, title: string) {
     this.stops = stops; this.tl = tl; this.title = title;
     this.legs = stops.slice(1).map((s, i) => leg(stops[i], s));
-    this.zooms = stopZooms(stops);
+    this.fits.clear();
+    this.zooms = stopZooms(stops, tl.quick, i => this.legs[i].far);
     this.locate();
     this.boxes.clear();
     this.time = Math.min(this.time, tl.dur);
@@ -104,6 +111,21 @@ export class Player {
     for (let j = -6; j <= 6; j++) { const f = clamp(u + (j / 6) * half, 0, 1) * n, k = Math.min(n - 1, Math.floor(f)), a = l.pts[k], b = l.pts[k + 1], g = f - k; lat += a.lat + (b.lat - a.lat) * g; lon += (((a.lon - base + 540) % 360) - 180) + (((b.lon - a.lon + 540) % 360) - 180) * g; }
     return { lat: lat / 13, lon: base + lon / 13 };
   };
+  private fits = new Map<number, Fit>();
+  /** The part of the world covered by the trip so far. */
+  private fit(upTo: number): Fit {
+    const key = upTo * 2 + +this.plain;
+    if (!this.fits.has(key)) {
+      const at = [this.stops[0], ...this.legs.slice(0, upTo).flatMap(l => l.pts.filter((_, i) => i % 6 === 0 || i === l.pts.length - 1))], lon = at.map(p => (p.lon + 360) % 360).sort((a, b) => a - b), lat = at.map(p => p.lat).sort((a, b) => a - b);
+      // The widest stretch nobody went to is where to cut the globe open.
+      let gap = lon[0] + 360 - lon.at(-1)!, from = lon[0];
+      for (let i = 1; i < lon.length; i++) if (lon[i] - lon[i - 1] > gap) { gap = lon[i] - lon[i - 1]; from = lon[i]; }
+      // Satellite ground is too soft to show much closer than a country.
+      const span = 360 - gap, all = span > 300, least = this.plain ? 8 : 44, up = lat[0], down = lat.at(-1)!;
+      this.fits.set(key, { lon: all ? ((((from - gap / 2 + 180) % 360) + 540) % 360) - 180 : ((from + span / 2 + 540) % 360) - 180, lat: (up + down) / 2, x: all ? 360 : Math.min(360, Math.max(least, span * 1.1)), y: Math.max(least * 0.7, (down - up) * 1.15) });
+    }
+    return this.fits.get(key)!;
+  }
   private locate() { this.visits = this.near.length ? this.stops.map(s => findCountry(this.near, s.lon, s.lat)) : []; }
   /** 1 on the beat, falling away before the next. */
   private pulse() {
@@ -168,7 +190,7 @@ export class Player {
   }
   /** Full-size pictures for this stop and the next only: a trip of them would not fit in a phone's memory. */
   private stock(seg: Seg) {
-    const i = seg.kind === 'stop' ? seg.stop : seg.kind === 'fly' ? seg.to : seg.kind === 'intro' ? 0 : this.stops.length - 1;
+    const i = seg.kind === 'stop' || seg.kind === 'unfold' ? seg.stop : seg.kind === 'fly' ? seg.to : seg.kind === 'intro' ? 0 : this.stops.length - 1;
     const want = new Map<string, Photo>();
     for (const s of [this.stops[i], this.stops[i + 1]]) s?.shown.forEach(({ photo }) => want.set(photo.id, photo));
     for (const [id, b] of this.big) if (!want.has(id)) { b?.close(); this.big.delete(id); }
@@ -181,7 +203,8 @@ export class Player {
       const L = this.L;
       return { lat: clamp(p.lat * 0.7 - 31, -60, 30), lon: p.lon - 6, R: Math.min(Math.max(L.w * 0.42, L.h * 0.42), L.h * 0.62), cx: L.w / 2, cy: L.h * 0.54 };
     }
-    const c = cameraAt(this.stops, this.zooms, this.tl, this.time, this.L, this.follow);
+    const c = cameraAt(this.stops, this.zooms, this.tl, this.time, this.L, { follow: this.follow, stray: i => this.legs[i].far, fit: i => this.fit(i) }), flat = c.flat ?? 0;
+    if (flat) return { ...c, lat: clamp(c.lat + this.look.lat * (1 - flat), -85, 85), lon: c.lon + this.look.lon, cy: c.cy + this.look.lat * flat * c.R * Math.PI / 180, R: c.R * this.look.z };
     return { ...c, lat: clamp(c.lat + this.look.lat, -85, 85), lon: c.lon + this.look.lon, R: Math.max(this.L.R * 0.6, c.R * this.look.z) };
   }
 
@@ -199,7 +222,7 @@ export class Player {
 
     const near: string[] = [];
     if (this.mode === 'trip') {
-      const ahead = seg.kind === 'fly' ? [seg.from, seg.to] : seg.kind === 'stop' ? [seg.stop, seg.stop + 1] : seg.kind === 'intro' ? [0] : [this.stops.length - 1];
+      const ahead = seg.kind === 'fly' ? [seg.from, seg.to] : seg.kind === 'stop' || seg.kind === 'unfold' ? [seg.stop, seg.stop + 1] : seg.kind === 'intro' ? [0] : [this.stops.length - 1];
       for (const i of ahead) if (this.stops[i]) near.push(this.earth.prepare(this.stops[i].lat, this.stops[i].lon));
       if (seg.kind === 'stop') near.length = 1;
       this.stock(seg);
@@ -213,94 +236,132 @@ export class Player {
     this.ground(cam, drawn, seg);
 
     if (this.mode === 'landing') { this.landing(cam); return; }
-    const here = seg.kind === 'stop' ? seg.stop : seg.kind === 'fly' ? seg.from : seg.kind === 'intro' ? -1 : this.stops.length - 1;
+    const here = seg.kind === 'stop' || seg.kind === 'unfold' ? seg.stop : seg.kind === 'fly' ? seg.from : seg.kind === 'intro' ? -1 : this.stops.length - 1;
     const k = clamp((this.time - seg.t0) / seg.dur, 0, 1);
     for (let i = 0; i < Math.min(this.legs.length, here); i++) this.route(cam, this.legs[i], 1);
     if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k));
     this.pins(cam, seg, here);
     if (seg.kind === 'fly') this.vehicle(cam, this.legs[seg.from], flight(k));
+    if (seg.kind === 'fly') this.caption(this.stops[seg.to], clamp((this.time - seg.t0) / 0.25, 0, 1)); else if (seg.kind === 'stop') this.caption(this.stops[seg.stop], 1);
+    if (seg.kind === 'unfold') { const a = cam.flat ?? 0; if (seg.last) this.words(1, true); else this.words(a, false, seg.words); }
     this.year(seg, k);
-    if (seg.kind === 'stop') { this.label(cam, seg); this.photos(cam, seg); }
+    if (seg.kind === 'stop') { if (!this.tl.quick || this.stops[seg.stop].shown.length) this.label(cam, seg); this.photos(cam, seg); }
     if (seg.kind === 'intro') this.words(1 - easeCubicIn(clamp((k - 0.5) / 0.3, 0, 1)), false);
     if (seg.kind === 'outro') this.words(easeCubicOut(clamp((k - 0.35) / 0.3, 0, 1)), true);
   }
 
   private ground(cam: Camera, drawn: boolean, seg: Seg) {
     const x = this.x, { w, h } = this;
-    const P = geoOrthographic().clipAngle(90).precision(0.5).rotate([-cam.lon, -cam.lat]).translate([cam.cx, cam.cy]).scale(cam.R).clipExtent([[-2, -2], [w + 2, h + 2]]);
+    const a = cam.flat ?? 0, round = (edge(a) * 180) / Math.PI;
+    const P = (a > 0.001 ? geoProjection((l, f) => [(1 - a) * Math.cos(f) * Math.sin(l) + a * l, (1 - a) * Math.sin(f) + a * f]).clipAngle(round < 179 ? round : 0) : geoOrthographic().clipAngle(90)).precision(0.5).rotate([-cam.lon, -cam.lat]).translate([cam.cx, cam.cy]).scale(cam.R).clipExtent([[-2, -2], [w + 2, h + 2]]);
     const G = geoPath(P, x), close = cam.R > 520 && this.borders.length > 0;
-    const reach = Math.asin(Math.min(1, Math.hypot(Math.max(cam.cx, w - cam.cx), Math.max(cam.cy, h - cam.cy)) / cam.R)) + 0.03;
-    const inView = (s: Shape) => geoDistance([cam.lon, cam.lat], s.c) - s.r < reach;
+    const reach = Math.asin(Math.min(1, Math.hypot(Math.max(cam.cx, w - cam.cx), Math.max(cam.cy, h - cam.cy)) / cam.R)) + 0.03, wide = a > 0.001 ? Math.max(reach, Math.hypot(w, h) / cam.R) : reach;
+    const mid: [number, number] = [cam.lon, clamp(cam.lat + (a > 0.5 ? ((cam.cy - h / 2) / cam.R) * (180 / Math.PI) : 0), -89, 89)];
+    const inView = (s: Shape) => geoDistance(mid, s.c) - s.r < wide;
     const lines = () => (close ? { type: 'MultiLineString', coordinates: this.borders.filter(inView).map(s => s.coords) } : this.bordersLo) as any;
     if (drawn) {
-      const sky = x.createLinearGradient(0, 0, 0, h);
-      sky.addColorStop(0, '#0a1a38'); sky.addColorStop(1, '#1c4a7c');
-      x.fillStyle = sky; x.fillRect(0, 0, w, h);
-      x.beginPath(); x.arc(cam.cx, cam.cy, cam.R, 0, 7); x.fillStyle = '#bfe0e6'; x.fill();
-      x.beginPath(); G(geoGraticule10()); x.strokeStyle = '#a5cfd8'; x.lineWidth = 1; x.stroke();
+      x.fillStyle = '#030a14'; x.fillRect(0, 0, w, h);
+      x.beginPath(); G({ type: 'Sphere' }); x.fillStyle = '#0b2740'; x.fill();
+      x.beginPath(); G(geoGraticule10()); x.strokeStyle = '#1c4264'; x.lineWidth = 1; x.stroke();
       if (this.landLo) {
         x.beginPath();
         G((close ? { type: 'MultiPolygon', coordinates: this.land.filter(inView).map(s => s.coords) } : this.landLo) as any);
-        x.fillStyle = '#d3c8a2'; x.fill(); x.strokeStyle = '#7fb0bb'; x.lineWidth = 0.8; x.stroke();
+        x.fillStyle = '#5f7052'; x.fill();
       }
     }
-    this.visited(G, inView, close, drawn, seg);
-    if (this.bordersLo) { x.beginPath(); G(lines()); x.strokeStyle = drawn ? '#b9ae8f' : 'rgba(255,255,255,.34)'; x.lineWidth = drawn ? 0.9 : 0.8; x.stroke(); }
+    this.visited(cam, G, inView, close, drawn, seg);
+    if (this.bordersLo) { x.beginPath(); G(lines()); x.strokeStyle = drawn ? '#10180f' : 'rgba(255,255,255,.34)'; x.lineWidth = 0.8; x.stroke(); }
   }
 
-  /** Countries brighten as the plane lands in them, and stay that way. */
-  private visited(G: (o: any) => unknown, inView: (s: Shape) => boolean, close: boolean, drawn: boolean, seg: Seg) {
-    const x = this.x, lit = new Map<Country, number>();
-    const u = this.mode === 'landing' ? (this.time / this.tl.dur) * this.legs.length : 0;
-    this.visits.forEach((c, i) => {
-      if (!c) return;
-      let k = 1;
-      if (this.mode === 'landing') k = clamp((u - i) * 6 + (i ? 0 : 1), 0, 1);
-      else if (seg.kind === 'intro') k = 0;
-      else if (seg.kind === 'fly') k = i <= seg.from ? 1 : 0;
-      else if (seg.kind === 'stop') k = i < seg.stop ? 1 : i === seg.stop ? clamp((this.time - seg.t0) / 0.9, 0, 1) : 0;
-      lit.set(c, Math.max(lit.get(c) ?? 0, k));
+  /**
+   * Where you have been, lit at three scales, each a part of the last and brighter than it: the country a
+   * little, the state more, the town most. It spreads outwards from the town as you arrive, and stays.
+   */
+  private visited(cam: Camera, G: (o: any) => unknown, inView: (s: Shape) => boolean, close: boolean, drawn: boolean, seg: Seg) {
+    const x = this.x, countries = new Map<Country, number>(), states = new Map<Area, number>(), towns = new Map<string, { stop: Stop; k: number }>();
+    const landing = this.mode === 'landing', u = landing ? (this.time / this.tl.dur) * this.legs.length : 0;
+    /** How lit something is that starts `wait` seconds after landing at stop i. A very short stop hurries it along. */
+    const glow = (i: number, wait: number, takes: number) => {
+      if (landing) return clamp((u - i) * 6 + (i ? 0 : 1), 0, 1);
+      if (seg.kind === 'intro') return 0;
+      if (seg.kind === 'fly') return i <= seg.from ? 1 : 0;
+      if (seg.kind === 'unfold') return i <= seg.stop ? 1 : 0;
+      if (seg.kind !== 'stop' || i < seg.stop) return 1;
+      const rush = Math.min(1, (seg.dur * 0.9) / 1.9);
+      return i > seg.stop ? 0 : easeCubicOut(clamp((this.time - seg.t0 - wait * rush) / (takes * rush), 0, 1));
+    };
+    const most = <T>(m: Map<T, number>, key: T | null | undefined, k: number) => { if (key && k > (m.get(key) ?? 0)) m.set(key, k); };
+    this.stops.forEach((s, i) => {
+      most(countries, this.visits[i], glow(i, 1, 0.9));
+      most(states, s.within?.state, glow(i, 0.45, 0.8));
+      const k = landing ? 0 : glow(i, 0, 0.6), key = `${s.lat.toFixed(2)},${s.lon.toFixed(2)}`;
+      if (k > (towns.get(key)?.k ?? 0)) towns.set(key, { stop: s, k });
     });
     x.save();
-    for (const [c, k] of lit) {
-      if (k <= 0) continue;
-      const shapes = ((!close && this.far.get(c.id)) || c.shapes).filter(inView);
-      if (!shapes.length) continue;
-      x.beginPath(); G({ type: 'MultiPolygon', coordinates: shapes.map(s => s.coords) });
+    const light = (shapes: Shape[], k: number, fill: string, plain: string, edge: string, width: number) => {
+      const seen = shapes.filter(inView);
+      if (!seen.length || k <= 0) return;
+      x.beginPath(); G({ type: 'MultiPolygon', coordinates: seen.map(s => s.coords) });
       x.globalAlpha = k;
       // Screen lifts the dark forests most, so the ground still shows through.
       if (!drawn) x.globalCompositeOperation = 'screen';
-      x.fillStyle = drawn ? '#fffaf0' : 'rgb(112,106,78)'; x.fill();
+      x.fillStyle = drawn ? plain : fill; x.fill();
       x.globalCompositeOperation = 'source-over';
-      x.strokeStyle = drawn ? '#8d8260' : 'rgba(255,252,235,.85)'; x.lineWidth = 1.2; x.stroke();
+      if (width) { x.strokeStyle = edge; x.lineWidth = width; x.stroke(); }
+    };
+    for (const [c, k] of countries) light((!close && this.far.get(c.id)) || c.shapes, k, 'rgb(50,48,36)', '#83966f', drawn ? '#10180f' : 'rgba(255,252,235,.6)', drawn ? 0.8 : 1);
+    for (const [a, k] of states) light(this.shapesOf(a, cam.R > 2200), k, 'rgb(74,69,51)', '#a9bd92', drawn ? 'rgba(16,24,15,.75)' : 'rgba(255,252,235,.85)', drawn ? 0.8 : 1.1);
+    for (const { stop, k } of towns.values()) {
+      const p = project(cam, stop.lat, stop.lon);
+      if (p.z < 0.05) continue;
+      if (stop.within?.town) light(this.shapesOf(stop.within.town, true), k, 'rgb(150,142,114)', '#e9f3d6', '', 0);
+      // A soft pool of light as well, so a town still shows when its outline is a speck.
+      const r = Math.max(clamp(cam.R / 45, 6, 13), (cam.R * 13) / EARTH_KM), g = x.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+      g.addColorStop(0, 'rgba(255,250,225,.85)'); g.addColorStop(0.45, 'rgba(255,248,215,.4)'); g.addColorStop(1, 'rgba(255,248,215,0)');
+      x.globalAlpha = k; x.fillStyle = g; x.beginPath(); x.arc(p.x, p.y, r, 0, 7); x.fill();
     }
     x.restore();
   }
+  private outlines = new WeakMap<Area, { near: Shape[]; far: Shape[] }>();
+  private shapesOf(a: Area, near: boolean): Shape[] {
+    let o = this.outlines.get(a);
+    if (!o) { const of = (polys: number[][][][]) => polys.map(p => ({ coords: p, ...bound(p[0]) })); this.outlines.set(a, (o = { near: of(a.polys), far: of(thin(a.polys, 0.09)) })); }
+    return near ? o.near : o.far;
+  }
 
   private route(cam: Camera, l: Leg, k: number) {
-    if (l.by === 'none') return;
-    const { colour, dash } = MODES[l.by];
+    if (l.by === 'none' || (this.legs.length > 40 && !this.onScreen(cam, l))) return;
+    const { simple, dash } = MODES[l.by], pale = this.plain || !this.earth.ok, colour = (pale && simple) || MODES[l.by].colour, skip = k < 1 ? 1 : clamp(Math.floor(2.5 / (l.gap * cam.R)), 1, 40);
     const x = this.x, n = l.pts.length - 1, end = k * n;
     const run = (lift: number) => {
       x.beginPath();
-      let down = false;
-      for (let i = 0; i <= Math.ceil(end); i++) {
+      let down = false, was = 0;
+      const last = Math.ceil(end);
+      for (let i = 0; i <= last; i = i < last ? Math.min(last, i + skip) : i + 1) {
         const a = l.pts[Math.min(i, n)], b = l.pts[Math.max(0, Math.min(i, n) - 1)], f = i > end ? end - (i - 1) : 1;
         // Cross the date line the short way.
         const dl = ((a.lon - b.lon + 540) % 360) - 180;
         const p = project(cam, b.lat + (a.lat - b.lat) * f, b.lon + dl * f, (b.h + (a.h - b.h) * f) * lift);
         if (!p.seen) { down = false; continue; }
-        if (down) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y);
-        down = true;
+        // On a flat map a line can leave one side and come back on the other.
+        if (down && !(cam.flat && Math.abs(p.x - was) > cam.R)) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y);
+        down = true; was = p.x;
       }
     };
     x.lineCap = x.lineJoin = 'round';
-    run(0); x.strokeStyle = 'rgba(5,15,30,.28)'; x.lineWidth = 3; x.stroke();
+    if (l.by === 'plane') { run(0); x.strokeStyle = 'rgba(5,15,30,.28)'; x.lineWidth = 3; x.stroke(); }
     run(1);
     // Air is white-edged and high; on the ground a dark edge keeps pale colours clear of pale land.
-    if (l.by === 'plane') { x.strokeStyle = '#fff'; x.lineWidth = 4.5; x.stroke(); } else { x.strokeStyle = 'rgba(8,20,40,.75)'; x.lineWidth = 5.5; x.stroke(); }
+    if (l.by === 'plane' && !pale) { x.strokeStyle = '#fff'; x.lineWidth = 4.5; } else { x.strokeStyle = pale ? '#000' : 'rgba(8,20,40,.75)'; x.lineWidth = pale ? 5 : 5.5; }
+    x.stroke();
     if (dash) x.setLineDash(dash);
     x.strokeStyle = colour; x.lineWidth = l.by === 'plane' ? 2.6 : 3; x.stroke(); x.setLineDash([]);
+  }
+
+  /** Whether any of a leg could be on screen. There can be hundreds of them. */
+  private onScreen(cam: Camera, l: Leg) {
+    if (cam.flat || cam.R < this.w) return true;
+    return geoDistance([cam.lon, cam.lat], [l.pts[0].lon, l.pts[0].lat]) - l.far < Math.asin(Math.min(1, Math.hypot(this.w, this.h) / cam.R)) + 0.05;
   }
 
   private vehicle(cam: Camera, l: Leg, k: number) {
@@ -328,6 +389,7 @@ export class Player {
       const s = this.stops[i], p = project(cam, s.lat, s.lon);
       if (p.z < 0.06) continue;
       const been = i <= here && i !== now;
+      if (!been && i !== now && this.tl.quick) continue;
       if (i !== now) {
         x.beginPath(); x.arc(p.x, p.y, been ? 3.5 : 3, 0, 7); x.fillStyle = been ? RED : '#fff'; x.fill();
         if (been) { x.lineWidth = 1.5; x.strokeStyle = '#fff'; x.stroke(); }
@@ -389,7 +451,7 @@ export class Player {
     }
   }
 
-  private fit(text: string, size: number, weight: number, max: number) {
+  private shrinkTo(text: string, size: number, weight: number, max: number) {
     const x = this.x;
     x.font = `${weight} ${size}px ${FONT}`;
     const w = x.measureText(text).width;
@@ -403,8 +465,8 @@ export class Player {
     const max = wide ? this.L.stage.x - 34 : this.w - 60, rows: [string, number, number, string][] = [[s.name, wide ? 30 : 24, 750, INK]];
     if (s.country && s.country !== s.name) rows.push([s.country, 16, 550, INK]);
     rows.push([s.dates, 15, 450, '#44566f']);
-    if (this.fit(s.dates, 15, 450, max - 28) < 11) rows.pop();
-    const sizes = rows.map(r => this.fit(r[0], r[1], r[2], max - 28));
+    if (this.shrinkTo(s.dates, 15, 450, max - 28) < 11) rows.pop();
+    const sizes = rows.map(r => this.shrinkTo(r[0], r[1], r[2], max - 28));
     const w = Math.max(...rows.map((r, i) => { x.font = `${r[2]} ${sizes[i]}px ${FONT}`; return x.measureText(r[0]).width; })) + 28;
     const h = sizes.reduce((t, z) => t + z * 1.25, 0) + 18, left = clamp(p.x - w / 2, 10, Math.max(10, (wide ? this.L.stage.x : this.w) - w - 8)), top = p.y + 20 + (1 - a) * 10;
     x.save();
@@ -413,6 +475,17 @@ export class Player {
     x.shadowColor = 'transparent'; x.textAlign = 'left'; x.textBaseline = 'top';
     let y = top + 11;
     rows.forEach((r, i) => { x.font = `${r[2]} ${sizes[i]}px ${FONT}`; x.fillStyle = r[3]; x.fillText(r[0], left + 14, y); y += sizes[i] * 1.25; });
+    x.restore();
+  }
+
+  /** A line of the story, in the colour of how you travelled. */
+  private caption(s: Stop, a: number) {
+    if (!s.note || a <= 0) return;
+    const x = this.x, size = this.shrinkTo(s.note, clamp(Math.min(this.w, this.h) * 0.04, 18, 40), 600, this.w - 32);
+    x.save();
+    x.globalAlpha = a; x.font = `600 ${size}px ${FONT}`; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.lineJoin = 'round';
+    x.lineWidth = 6; x.strokeStyle = 'rgba(3,10,20,.85)'; x.strokeText(s.note, this.w / 2, this.h - this.bottom - 26);
+    x.fillStyle = s.by === 'none' ? '#fff' : MODES[s.by].simple ?? MODES[s.by].colour; x.fillText(s.note, this.w / 2, this.h - this.bottom - 26);
     x.restore();
   }
 
@@ -428,7 +501,7 @@ export class Player {
     x.restore();
   }
 
-  private words(a: number, end: boolean) {
+  private words(a: number, end: boolean, title = this.title) {
     if (a <= 0) return;
     const x = this.x, s = this.stops, H = this.h - this.bottom, stopsAway = s.filter(o => !o.home).length || s.length;
     const dist = s.slice(1).reduce((t, b, i) => t + (b.path ? lineKm(b.path) : angle(s[i].lat, s[i].lon, b.lat, b.lon) * EARTH_KM), 0);
@@ -437,11 +510,12 @@ export class Player {
     x.save();
     x.globalAlpha = a; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.fillStyle = '#fff';
     x.shadowColor = 'rgba(3,12,28,.85)'; x.shadowBlur = 26 * this.dpr;
-    const y = end ? H - 66 : H * 0.52, big = this.fit(this.title, clamp(this.w * 0.075, 34, 84), 800, this.w - 48);
+    const y = end ? H - 66 : title === this.title ? H * 0.52 : H - 40, big = this.shrinkTo(title, clamp(this.w * (title === this.title ? 0.075 : 0.05), 34, title === this.title ? 84 : 56), 800, this.w - 48);
     const pale = this.plain || !this.earth.ok;
     x.lineJoin = 'round'; x.lineWidth = 9; x.strokeStyle = INK;
-    if (pale) x.strokeText(this.title, this.w / 2, y);
-    x.fillText(this.title, this.w / 2, y);
+    if (pale) x.strokeText(title, this.w / 2, y);
+    x.fillText(title, this.w / 2, y);
+    if (title !== this.title) { x.restore(); return; }
     x.font = `500 ${clamp(this.w * 0.022, 16, 24)}px ${FONT}`;
     if (pale) x.strokeText(sub, this.w / 2, y + Math.max(26, big * 0.5));
     x.fillText(sub, this.w / 2, y + Math.max(26, big * 0.5));

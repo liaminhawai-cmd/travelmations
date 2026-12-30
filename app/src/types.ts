@@ -1,3 +1,5 @@
+import type { Within } from './areas';
+
 export type Mode = 'plane' | 'car' | 'train' | 'bus' | 'ferry' | 'bike' | 'walk' | 'none';
 export type Precision = 'exact' | 'day' | 'month' | 'year';
 /** Where a detail came from. "nearby" is a guess from another photo taken close in time. */
@@ -55,6 +57,9 @@ export interface Home {
 /** Somewhere you went, typed in by hand. */
 export interface Stay { id: string; lat: number; lon: number; label: string; from: number; to: number; precision: Precision }
 
+/** One place in a journey written out in advance, and how you got there from the one before. */
+export interface Step { id: string; name: string; lat: number; lon: number; year: number; by: Mode; path?: [number, number][]; note?: string }
+
 /** Everything the user changed, kept apart from the photos so it can be undone or reset. */
 export interface Edits {
   title?: string;
@@ -71,6 +76,14 @@ export interface Edits {
   /** How much of that date was given. */
   bornAs?: 'year' | 'month' | 'day';
   stays?: Stay[];
+  /** The whole journey, place by place, for photos to be slotted into. */
+  script?: Step[];
+  /** Flat colours instead of satellite ground. */
+  plain?: boolean;
+  /** Lay the globe out flat after every ten years, and at the end. */
+  unfold?: boolean;
+  /** Short hops, with no pause at places without photos. */
+  quick?: boolean;
   /** Where home was. Unset means work it out, empty means there was none. */
   homes?: Home[];
   /** Km within which photos are one stop, if not automatic. */
@@ -115,6 +128,12 @@ export interface Stop extends Visit {
   guessed: boolean;
   /** The road, railway or ferry line followed to get here, as longitude and latitude. */
   path?: [number, number][];
+  /** That line was given, not looked up. */
+  traced?: boolean;
+  /** A line of words for the bottom of the screen. */
+  note?: string;
+  /** The state and the town around it, for lighting up. */
+  within?: Within;
   /** Looked for one and there was none. */
   pathless?: boolean;
 }

@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { DAY } from '../app/src/dates';
 import { loadWorld } from '../app/src/geography';
-import { paint, repaint } from '../app/src/home';
-import { setPlaces } from '../app/src/places';
+import { moveIn, paint } from '../app/src/home';
+import { nameFor, placeLabel, search, setPlaces } from '../app/src/places';
 import { buildTimeline } from '../app/src/timeline';
 import { buildTrip } from '../app/src/trip';
 import type { Edits, Home, Photo, Stay } from '../app/src/types';
@@ -29,11 +29,35 @@ describe('painting homes', () => {
     expect(said(paint(guess, GEE, Y(2000), Y(2002)))).toEqual(['Melbourne start', 'Geelong 2000', 'Melbourne 2002']);
     expect(said(paint(guess, MEL, Y(2000), Y(2002)))).toEqual(['Melbourne start']);
   });
-  it('changes one without disturbing the rest', () => {
-    const h = childhood();
-    expect(said(repaint(h, 1, BAL, Y(1994), Y(2000)))).toEqual(['Geelong start', 'Ballarat 1994', 'Melbourne 2000']);
-    expect(said(repaint(h, 1, BAL, Y(1996), Y(2005)))).toEqual(['Geelong start', 'Ballarat 1996', 'Melbourne 2005']);
-    expect(said(repaint(h, 0, MEL, null, Y(1994)))).toEqual(['Melbourne start', 'Ballarat 1994', 'Melbourne 2003']);
+  it('needs only when you moved in, in any order', () => {
+    const add = (h: Home[], t: typeof MEL, from: { t: number } | null) => moveIn(h, null, t, from).homes!;
+    const h = add(add(add([], GEE, null), MEL, Y(2003)), BAL, Y(1994));
+    expect(said(h)).toEqual(['Geelong start', 'Ballarat 1994', 'Melbourne 2003']);
+    expect(said(moveIn(h, 1, BAL, Y(1996)).homes!)).toEqual(['Geelong start', 'Ballarat 1996', 'Melbourne 2003']);
+    expect(said(moveIn(h, 1, BAL, Y(2010)).homes!)).toEqual(['Geelong start', 'Melbourne 2003', 'Ballarat 2010']);
+    expect(said(moveIn(h, 0, MEL, null).homes!)).toEqual(['Melbourne start', 'Ballarat 1994', 'Melbourne 2003']);
+  });
+  it('asks only when two homes start together', () => {
+    const guess: Home[] = [{ ...MEL, from: null }];
+    expect(moveIn(guess, null, GEE, null).clash?.name).toBe('Melbourne');
+    expect(said(moveIn(guess, null, GEE, null, Y(1994)).homes!)).toEqual(['Geelong start', 'Melbourne 1994']);
+    expect(moveIn(childhood(), null, MEL, Y(1994)).clash?.name).toBe('Ballarat');
+    expect(said(moveIn(paint([], GEE, null, Y(1994)), null, BAL, Y(1994)).homes!)).toEqual(['Geelong start', 'Ballarat 1994']);
+  });
+});
+
+describe('finding a town', () => {
+  const names = (q: string, used: { lat: number; lon: number; label: string }[] = []) => search(q, '', 7, used).map(p => placeLabel(p));
+  it('knows suburbs and small towns, and which state', () => {
+    expect(names('Werribee')[0]).toBe('Werribee, Victoria, Australia');
+    expect(names('Prahran')).toContain('Prahran, Victoria, Australia');
+    expect(names('Abbotsford, vic')).toEqual(['Abbotsford, Victoria, Australia']);
+  });
+  it('puts places near ones already used first', () => {
+    expect(names('Richmond', [{ ...MEL, label: 'Melbourne, Australia' }])[0]).toBe('Richmond, Victoria, Australia');
+  });
+  it('still names stops for the city, not the suburb', () => {
+    expect(nameFor(-37.85, 144.99, 30).name).toBe('Melbourne');
   });
 });
 

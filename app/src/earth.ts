@@ -1,7 +1,7 @@
 // The satellite globe: one shader that turns each pixel back into a latitude and longitude.
 // NASA Blue Marble throughout: a 4096-wide map for the whole sphere, plus a sharper patch around each stop.
 
-export interface Camera { lat: number; lon: number; /** Globe radius and centre, CSS px. */ R: number; cx: number; cy: number }
+export interface Camera { lat: number; lon: number; /** Globe radius and centre, CSS px. */ R: number; cx: number; cy: number; /** 0 a globe, 1 a flat map, or on the way between. */ flat?: number }
 
 const TILES = 16, TILE = 1024, SPAN = 3;
 const RAD = Math.PI / 180;
@@ -19,7 +19,7 @@ const VERT = `#version 300 es
 in vec2 p; void main(){gl_Position=vec4(p,0.,1.);}`;
 const FRAG = `#version 300 es
 precision highp float;
-uniform vec2 size, centre; uniform float R; uniform vec2 view;
+uniform vec2 size, centre; uniform float R, flat_; uniform vec2 view;
 uniform sampler2D world, near0, near1; uniform vec3 box0, box1; uniform vec2 mixN;
 out vec4 o;
 const float PI=3.14159265359;
@@ -31,15 +31,31 @@ vec3 patchOf(sampler2D s, vec3 box, float k, float lon, float lat, vec3 base){
   vec2 e=min(u,1.-u);
   return mix(base,texture(s,u).rgb,k*smoothstep(0.,.12,min(e.x,e.y)));
 }
+// Undoes (1-a)*c*sin(t)+a*t, which only ever goes up between the edges.
+float undo(float v, float c, float a, float hi){
+  float lo=-hi, t=0.;
+  for(int i=0;i<9;i++){ t=(lo+hi)*.5; if((1.-a)*c*sin(t)+a*t<v) lo=t; else hi=t; }
+  t=(lo+hi)*.5;
+  for(int i=0;i<3;i++) t=clamp(t-((1.-a)*c*sin(t)+a*t-v)/max(.02,(1.-a)*c*cos(t)+a),lo,hi);
+  return t;
+}
 void main(){
   vec2 q=(vec2(gl_FragCoord.x,size.y-gl_FragCoord.y)-centre)/R; q.y=-q.y;
   float r=length(q), px=1.5/R;
   vec3 sky=mix(vec3(.030,.075,.165),vec3(.085,.235,.42),smoothstep(1.,.0,gl_FragCoord.y/size.y));
   float h=max(0.,r-1.);
-  vec3 halo=vec3(.42,.72,1.)*(.62*exp(-h*22.)+.22*exp(-h*5.))*(.72+.4*dot(normalize(q+1e-5),normalize(vec2(-.5,.8))));
+  float a=flat_; vec3 halo=(1.-a)*vec3(.42,.72,1.)*(.62*exp(-h*22.)+.22*exp(-h*5.))*(.72+.4*dot(normalize(q+1e-5),normalize(vec2(-.5,.8))));
   vec3 col=sky+halo;
-  if(r<1.){
-    float z=sqrt(1.-r*r), c=cos(view.y), s=sin(view.y);
+  float z=0., in_=0.;
+  if(a>.001){
+    float top=(1.-a)+a*PI*.5;
+    if(abs(q.y)<top){
+      float f=undo(q.y,1.,a,PI*.5), cf=max(1e-5,cos(f)), e=a/max(1e-6,(1.-a)*cf), m=e>=1.?PI:acos(-e), wide=(1.-a)*cf*sin(m)+a*m;
+      if(abs(q.x)<wide){ float l=undo(q.x,cf,a,m); q=vec2(cf*sin(l),sin(f)); z=cf*cos(l); in_=1.; }
+    }
+  } else if(r<1.){ z=sqrt(1.-r*r); in_=1.; }
+  if(in_>0.){
+    float c=cos(view.y), s=sin(view.y);
     float y=q.y*c+z*s, zz=z*c-q.y*s;
     float lat=asin(clamp(y,-1.,1.)), lon=view.x+atan(q.x,zz);
     lon=mod(lon+PI,2.*PI)-PI;
@@ -48,9 +64,9 @@ void main(){
     g=patchOf(near1,box1,mixN.y,lon,lat,g);
     g=pow(g,vec3(.80))*1.10;
     float l=max(0.,dot(vec3(q,z),normalize(vec3(-.45,.5,.95))));
-    g*=.38+.74*l;
-    g+=vec3(.35,.62,.95)*pow(1.-z,3.)*.75;
-    col=mix(g,col,smoothstep(1.-px,1.,r));
+    g*=mix(.38+.74*l,.98,a);
+    g+=(1.-a)*vec3(.35,.62,.95)*pow(1.-max(z,0.),3.)*.75;
+    col=a>.001?g:mix(g,col,smoothstep(1.-px,1.,r));
   }
   o=vec4(col,1.);
 }`;
@@ -84,7 +100,7 @@ export class Earth {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     const loc = gl.getAttribLocation(prog, 'p');
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    for (const n of ['size', 'centre', 'R', 'view', 'world', 'near0', 'near1', 'box0', 'box1', 'mixN']) this.u[n] = gl.getUniformLocation(prog, n);
+    for (const n of ['size', 'centre', 'R', 'flat_', 'view', 'world', 'near0', 'near1', 'box0', 'box1', 'mixN']) this.u[n] = gl.getUniformLocation(prog, n);
     canvas.addEventListener('webglcontextlost', () => { this.ok = false; this.changed(); });
     this.fetchImage('world').then(b => { if (b) { this.world = this.texture(b); b.close(); this.ok = true; this.changed(); } });
   }
@@ -147,7 +163,7 @@ export class Earth {
     const u = this.u;
     gl.uniform2f(u.size, this.canvas.width, this.canvas.height);
     gl.uniform2f(u.centre, cam.cx * dpr, cam.cy * dpr);
-    gl.uniform1f(u.R, cam.R * dpr);
+    gl.uniform1f(u.R, cam.R * dpr); gl.uniform1f(u.flat_, cam.flat ?? 0);
     gl.uniform2f(u.view, cam.lon * RAD, cam.lat * RAD);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.world); gl.uniform1i(u.world, 0);
     const mix = [0, 0];

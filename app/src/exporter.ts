@@ -8,7 +8,7 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60))
 const mb = (n: number) => (n < 1 ? 'under 1 MB' : `about ${Math.round(n)} MB`);
 
 export function askExport(dialog: HTMLDialogElement, o: Look & { trip: Trip }) {
-  const { trip } = o, seconds = buildTimeline(trip.stops, o.music).dur / o.speed;
+  const { trip } = o, seconds = buildTimeline(trip.stops, o.music, o).dur / o.speed;
   const stop = new AbortController();
   dialog.oncancel = () => stop.abort();
   const close = () => { stop.abort(); dialog.close(); };

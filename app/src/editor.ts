@@ -18,7 +18,6 @@ export interface EditorHost {
   fixMissing(): void;
   startOver(): void;
   close(): void;
-  plain(on?: boolean): boolean;
 }
 export const SIZES: [Size, string][] = [[1, 'Small'], [2, 'Medium'], [3, 'Large'], [4, 'Full']];
 const PAGE = 120;
@@ -55,8 +54,8 @@ export class Editor {
       t.quiet.length ? h('h3', {}, 'Left out') : null,
       t.quiet.length ? h('p', { className: 'note' }, 'Places with only a few photos, or that you removed. Add any of them back.') : null,
       ...t.quiet.slice(0, 60).map(s => this.stop(s, false)),
-      h('h3', {}, 'Globe'),
-      h('div', { className: 'sizes', role: 'group', 'aria-label': 'Globe style' }, ([['Satellite', false], ['Drawn map', true]] as const).map(([l, v]) => h('button', { id: v ? 'ed-map' : 'ed-sat', 'aria-pressed': String(host.plain() === v), onclick: () => { host.plain(v); this.render(); } }, l))),
+      h('h3', {}, 'Pace'),
+      h('label', { className: 'tick' }, h('input', { id: 'ed-quick', type: 'checkbox', checked: !!e.quick, onchange: () => host.change(e => { e.quick = !e.quick || undefined; }) }), 'Quick hops, with no pause where there are no photos'),
       h('h3', {}, 'Start over'),
       this.sure
         ? h('div', { className: 'row' }, h('button', { id: 'ed-yes', className: 'main', onclick: () => { this.sure = false; host.startOver(); } }, 'Remove every photo'), h('button', { onclick: () => { this.sure = false; this.render(); } }, 'Keep them'))

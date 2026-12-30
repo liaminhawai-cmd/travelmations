@@ -81,7 +81,7 @@ body.quiet { cursor: none; }
 #panel h2 { margin: 0; flex: 1; font-size: 24px; line-height: 1.1; }
 #panel h3 { font-size: 17px; margin: 24px 0 8px; }
 label { display: block; font-weight: 600; font-size: 15px; }
-input[type=text], input[type=date], input[type=search], select { width: 100%; min-height: 44px; padding: 8px 10px 6px; border: 1px solid #9fb0c3; border-radius: 6px; background: #fff; font-weight: 450; font-size: 16px; }
+input:is([type=text], [type=password]), input[type=date], input[type=search], select { width: 100%; min-height: 44px; padding: 8px 10px 6px; border: 1px solid #9fb0c3; border-radius: 6px; background: #fff; font-weight: 450; font-size: 16px; }
 input[type=range] { width: 100%; height: 32px; accent-color: var(--red); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
 .note { color: var(--soft); font-size: 15px; margin: 6px 0; }
@@ -170,10 +170,19 @@ dialog header h2 { flex: 1; }
   .four { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 620px) {
-  .keys { flex-wrap: wrap; }
-  #now { order: -1; flex: 1 0 100%; }
-  .keys button { flex: 1 1 auto; font-size: 15px; }
+  /* One row that slides sideways, so the buttons do not take over the screen. */
+  .keys { overflow-x: auto; margin-inline: -16px; padding: 3px 16px; scrollbar-width: none; }
+  #now { display: none; }
+  .keys > * { flex: none; }
+  .keys button { font-size: 15px; }
   body.editing #now, body.editing #add, body.editing #pace, body.editing #full, body.editing #tunes, body.editing #way, body.editing #export { display: none; }
   .two { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+#mark { font: inherit; background: none; border: 0; color: inherit; text-shadow: inherit; cursor: default; }
+button[aria-pressed=true]#simple, button[aria-pressed=true]#unfold { background: var(--ink); border-color: var(--ink); color: #fff; }
+.where { display: grid; gap: 10px; }
+#open { width: min(400px, calc(100% - 32px)); }
+#open form { display: grid; gap: 12px; }
+#open .problem { margin: 0; color: #a82412; font-weight: 600; }
+#open .problem:empty { display: none; }

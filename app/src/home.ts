@@ -87,9 +87,13 @@ export function paint(homes: Home[], h: Omit<Home, 'from' | 'rough'>, from: When
   return out.filter((x, i) => !i || !same(x, out[i - 1]));
 }
 
-/** Changes one home in the list. Moving its end moves the start of the next. */
-export function repaint(homes: Home[], i: number, h: Omit<Home, 'from' | 'rough'>, from: When | null, until: When | null): Home[] {
-  const rest = homes.filter((_, k) => k !== i), next = homes[i + 1];
-  if (next && until && until.t < start(next)) rest[i] = { ...next, from: until.t, rough: until.rough };
-  return paint(rest, { ...h, id: h.id ?? homes[i].id }, from, until);
+/**
+ * Adds a home, or changes the one at `i`, knowing only when it began: you lived there until the next move.
+ * If another began at the same moment there is no telling which came first, so that one is handed back instead.
+ */
+export function moveIn(homes: Home[], i: number | null, h: Omit<Home, 'from' | 'rough'>, from: When | null, until: When | null = null): { homes?: Home[]; clash?: Home } {
+  const F = from?.t ?? -Infinity, rest = homes.filter((x, k) => k !== i && !(x.open && start(x) === F)), clash = rest.find(x => start(x) === F);
+  if (clash && !until) return { clash };
+  const next = rest.find(x => start(x) > F);
+  return { homes: paint(rest, { ...h, id: h.id ?? (i === null ? undefined : homes[i].id) }, from, until ?? (next ? { t: next.from!, rough: next.rough } : null)) };
 }

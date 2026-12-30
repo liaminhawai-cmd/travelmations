@@ -14,7 +14,7 @@ const WITHIN: [string, string][] = [['', 'Automatic'], ['5', '5 km'], ['15', '15
 const set = <T>(map: Record<string, T>, s: Stop, v: T | undefined) => { for (const p of s.photos) delete map[p.id]; if (v !== undefined) map[s.key] = v; };
 
 /** The trip laid out as places joined by lines. */
-export function drawRoute(dialog: HTMLDialogElement, host: RouteHost) {
+export function drawRoute(dialog: HTMLDialogElement, host: RouteHost, listOnly = false) {
   const { stops } = host.trip(), e = host.edits(), scroll = dialog.scrollTop, focus = document.activeElement?.id;
   const redo = (edit: (e: Edits) => void) => { host.change(edit); drawRoute(dialog, host); };
   const within = h('select', { id: 'ro-within', onchange: () => redo(e => { e.reach = +within.value || undefined; }) }, WITHIN.map(([v, t]) => h('option', { value: v, selected: v === String(e.reach ?? '') }, t)));
@@ -35,13 +35,17 @@ export function drawRoute(dialog: HTMLDialogElement, host: RouteHost) {
         (Object.keys(MODES) as Mode[]).map(m => h('button', { id: `ro-${i}-${m}`, title: MODES[m].label, 'aria-label': MODES[m].label, 'aria-pressed': String(m === s.by), onclick: () => redo(e => { set((e.legs ??= {}), s, m); }) }, vehicleIcon(m)))),
       h('button', { id: `ro-join${i}`, className: 'join', onclick: () => redo(e => { (e.joins ??= {})[s.key] = from.key; if (e.legs) set(e.legs, s, undefined); }) }, `Group with ${from.name}`))), place];
   });
+  const list = h('ol', { className: 'route' }, rows);
+  list.querySelectorAll<HTMLButtonElement>('button').forEach(b => { b.type = 'button'; });
+  // Roads turn up a moment later. That must not disturb a form being filled in above.
+  if (listOnly) { dialog.querySelector('.route')?.replaceWith(list); if (focus && !dialog.contains(document.activeElement)) document.getElementById(focus)?.focus({ preventScroll: true }); return; }
   dialog.replaceChildren(h('form', { onsubmit: (e: Event) => e.preventDefault() },
     h('header', {}, h('h2', { id: 'route-title' }, 'Timeline'), h('button', { type: 'button', id: 'ro-undo', disabled: !host.canUndo(), onclick: () => { host.undo(); drawRoute(dialog, host); } }, 'Undo'), h('button', { type: 'button', id: 'ro-done', className: 'main', onclick: () => { setOpen(null); host.close(); } }, 'Done')),
     ...lifeSection(host.trip(), e, redo, () => drawRoute(dialog, host)),
     stops.length ? h('h3', {}, 'The journey') : null,
     host.trip().total > 0 && h('label', { htmlFor: 'ro-within' }, 'Treat everything this close as one stop', within),
     stops.length > 1 && h('p', { className: 'note' }, 'Pick how you travelled on each line. Cars, buses, trains and ferries follow real roads, railways and ferry lines. The way is the likeliest one, not a record of the one you took.'),
-    h('ol', { className: 'route' }, rows)));
+    list));
   dialog.querySelectorAll('button:not([type])').forEach(b => b.setAttribute('type', 'button'));
   dialog.querySelectorAll<HTMLButtonElement>('.route button, .homes button').forEach(b => { b.type = 'button'; });
   dialog.oncancel = ev => { ev.preventDefault(); setOpen(null); host.close(); };

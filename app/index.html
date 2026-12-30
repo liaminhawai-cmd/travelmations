@@ -14,7 +14,7 @@
   <div id="tools" hidden></div>
 
   <section id="home">
-    <p class="mark">Travelmations</p>
+    <p class="mark"><button id="mark" aria-label="Travelmations">Travelmations</button></p>
     <div id="drop">
       <h1><span class="fine">DROP A WHOLE FOLDER OF PHOTOS HERE</span><span class="coarse">ADD YOUR PHOTOS HERE</span></h1>
       <p>See everywhere you have lived and travelled played back on a globe, with your photos opening as you arrive.</p>
@@ -34,11 +34,14 @@
 
   <section id="bar" aria-label="Playback">
     <div class="keys">
+      <button id="leave"></button>
       <button id="play" class="main"></button>
       <span id="now"></span>
       <button id="missing" class="warn" hidden></button>
       <button id="add">Add photos</button>
       <label id="pace">Speed <select id="speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+      <button id="simple" aria-pressed="false" title="Plain colours for countries and states instead of satellite ground">Simple map</button>
+      <button id="unfold" aria-pressed="false" title="Lay the globe out flat after every ten years, and at the end">Unfold</button>
       <button id="way">Timeline</button>
       <button id="tunes" aria-expanded="false" aria-controls="music">Music</button>
       <button id="full">Screensaver</button>
@@ -50,6 +53,7 @@
 </main>
 <aside id="panel" aria-label="Edit the trip" hidden></aside>
 <dialog id="fix" aria-labelledby="fix-title"></dialog>
+<dialog id="open" aria-labelledby="open-title"></dialog>
 <dialog id="route" aria-labelledby="route-title"></dialog>
 <dialog id="out" aria-labelledby="out-title"></dialog>
 <div id="toast" role="status" hidden></div>

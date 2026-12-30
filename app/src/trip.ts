@@ -3,6 +3,7 @@ import { centre, clamp, km } from './geo';
 import { guessMode } from './transport';
 import { nameFor } from './places';
 import { AWAY_MAX, HOME_KM, homeAt, inferHomes } from './home';
+import { tell } from './script';
 import type { Edits, Home, Photo, Size, Stop, Visit } from './types';
 
 export type Placed = Photo & { t: number; wall: number; lat: number; lon: number };
@@ -90,7 +91,7 @@ function joinNeighbours(visits: Visit[], R: number, apart: (a: Visit, b: Visit) 
 }
 
 /** Joins the stops the user grouped by hand, however far apart they are. */
-function joinAsked(visits: Visit[], joins: Record<string, string>): Visit[] {
+export function joinAsked(visits: Visit[], joins: Record<string, string>): Visit[] {
   const out: Visit[] = [];
   const ids = (v: Visit) => [...(v.key ? [v.key] : []), ...v.photos.map(p => p.id)];
   for (const v of visits) {
@@ -98,7 +99,7 @@ function joinAsked(visits: Visit[], joins: Record<string, string>): Visit[] {
     if (last && ids(v).some(id => joins[id] && ids(last).includes(joins[id]))) {
       // The pin and the name stay with home, or else the bigger of the two, not some paddock halfway between.
       const big = last.home ? last : v.home || v.density > last.density ? v : last, photos = [...last.photos, ...v.photos] as Placed[];
-      out[out.length - 1] = photos.length ? { ...visit(photos), lat: big.lat, lon: big.lon, place: big.place } : last;
+      out[out.length - 1] = photos.length ? { ...('step' in last ? last : {}), ...visit(photos), lat: big.lat, lon: big.lon, place: big.place } : last;
     } else out.push(v);
   }
   return out;
@@ -169,7 +170,7 @@ export function pickDefaults(photos: Photo[], lap = 0): Photo[] {
 }
 
 const AT_HOME = 3, MOVED_IN = 6;
-function makeStop(all: Visit, edits: Edits, lap: number, cap = true): Stop {
+export function makeStop(all: Visit, edits: Edits, lap: number, cap = true): Stop {
   const ghosts = all.photos.filter(p => p.ghost), v = ghosts.length ? { ...all, photos: all.photos.filter(p => !p.ghost) } : all;
   const override = [edits.stops[v.key ?? ''], ...all.photos.map(p => edits.stops[p.id])].find(o => o?.name !== undefined);
   const auto = v.place ?? nameFor(v.lat, v.lon, edits.reach);
@@ -204,9 +205,13 @@ export function leaveOut(e: Edits, s: Stop) {
 
 export interface Trip { stops: Stop[]; quiet: Stop[]; total: number; autoTarget: number; maxTarget: number; from: number; to: number; title: string; homes: Home[] }
 
-const included = (v: Visit, edits: Edits) => [edits.stops[v.key ?? '']?.include, ...v.photos.map(p => edits.stops[p.id]?.include)].find(x => x !== undefined);
+export const included = (v: Visit, edits: Edits) => [edits.stops[v.key ?? '']?.include, ...v.photos.map(p => edits.stops[p.id]?.include)].find(x => x !== undefined);
+
+/** First and last, or nothing: a list of thousands is too long to hand to Math.min. */
+export const ordered = (t: number[]) => (t.length ? [t.reduce((a, b) => Math.min(a, b)), t.reduce((a, b) => Math.max(a, b))] : []);
 
 export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
+  if (edits.script?.length) return tell(edits.script, photos, edits, lap);
   const placed = photos.filter(isPlaced);
   const ghosts = (edits.stays ?? []).flatMap(s => [[s.from, s.id], [s.to, s.id + ':end']].map(([t, id]) => ({
     id, name: '', t, wall: t, precision: s.precision, timeSource: 'user', lat: s.lat, lon: s.lon, placeSource: 'user', placeName: s.label, modified: 0, aspect: 1, score: 0, hash: '', ghost: true,
