@@ -203,9 +203,13 @@ button[aria-pressed=true]#simple, button[aria-pressed=true]#unfold { background:
 #turns button[aria-pressed=true] { opacity: 1; box-shadow: 0 0 0 3px var(--ink); }
 .row.start { justify-content: flex-start; }
 #kin { width: min(640px, calc(100% - 24px)); }
-.person { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
-.person .who { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 10px; grid-column: 2 / -1; }
-.person .tick { grid-column: 2; }
+.person { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px 14px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.person .who { display: grid; grid-template-columns: minmax(0, 1fr) 84px 84px; gap: 10px; }
+.does { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.does .tick { margin-right: auto; }
+#ca-new { max-width: 220px; }
+.whose { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+.whose button { display: grid; justify-items: center; gap: 6px; padding: 12px 6px; }
 .facebtn { grid-row: 1 / 3; display: grid; justify-items: center; gap: 4px; padding: 6px 2px; font-size: 14px; border-color: transparent; background: none; }
 .crop { display: grid; gap: 10px; justify-items: center; }
 .crop canvas { width: 280px; height: 280px; border-radius: 10px; touch-action: none; cursor: grab; }

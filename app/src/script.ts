@@ -47,9 +47,9 @@ export function match(visits: { lat: number; lon: number; from: number; to: numb
 /** A journey written out in advance, place by place. Photos open at the places they belong to, and any others are added in between. */
 export function tell(steps: Step[], photos: Photo[], edits: Edits, lap: number): Trip {
   const placed = photos.filter(isPlaced), inRange = placed.filter(p => p.wall >= (edits.from ?? -Infinity) && p.wall <= (edits.to ?? Infinity));
-  const found = findVisits(inRange, edits.reach ?? 25), typed: Visit[] = (edits.stays ?? []).flatMap(s => findVisits([{ id: s.id, name: '', t: s.from, wall: s.from, precision: s.precision, timeSource: 'user', placeSource: 'user', lat: s.lat, lon: s.lon, placeName: s.label, modified: 0, aspect: 1, score: 0, hash: '', ghost: true } as Placed], 1));
+  const found = findVisits(inRange, edits.reach ?? 25), typed: Visit[] = (edits.stays ?? []).flatMap(s => findVisits([{ id: s.id, name: '', t: s.from, wall: s.from, precision: s.precision, say: s.say, timeSource: 'user', placeSource: 'user', lat: s.lat, lon: s.lon, placeName: s.label, modified: 0, aspect: 1, score: 0, hash: '', ghost: true } as Placed], 1));
   const years = new Map<number, number>(), nth = steps.map(s => { const k = years.get(s.year) ?? 0; years.set(s.year, k + 1); return k; });
-  const time = steps.map((s, i) => Date.UTC(s.year, 0, 1) + ((nth[i] + 0.5) / years.get(s.year)!) * 365 * DAY);
+  const time = steps.map((s, i) => s.span?.[0] ?? Date.UTC(s.year, 0, 1) + ((nth[i] + 0.5) / years.get(s.year)!) * 365 * DAY);
   const homes = edits.homes ?? [], isHome = (p: { lat: number; lon: number }, t: number) => { const h = homes[homeAt(homes, t)]; return !!h && !h.none && km(h, p) < HOME_KM / 8; };
 
   const to = match(found.map(v => ({ lat: v.lat, lon: v.lon, from: v.photos[0].wall!, to: v.photos.at(-1)!.wall!, weight: v.density })), steps);
@@ -65,7 +65,7 @@ export function tell(steps: Step[], photos: Photo[], edits: Edits, lap: number):
 
   const visits = [...before, ...steps.flatMap((s, i) => {
     const ph = inside[i].sort((a, b) => a.t - b.t);
-    const v: Visit & { step: number } = { photos: ph, lat: s.lat, lon: s.lon, density: ph.length, key: s.id, step: i, place: { name: s.name, country: nameFor(s.lat, s.lon).country }, home: isHome(s, time[i]) || undefined, label: ph.length ? undefined : String(s.year), span: [time[i], time[i]] };
+    const v: Visit & { step: number } = { photos: ph, lat: s.lat, lon: s.lon, density: ph.length, key: s.id, step: i, place: { name: s.name, country: nameFor(s.lat, s.lon).country }, home: isHome(s, time[i]) || undefined, label: s.dates ?? (ph.length ? undefined : String(s.year)), span: s.span ?? [time[i], time[i]] };
     return [v, ...extra[i]];
   })] as (Visit & { step?: number })[];
   const on = visits.filter(v => included(v, edits) !== false), off = visits.filter(v => included(v, edits) === false);
@@ -82,6 +82,6 @@ export function tell(steps: Step[], photos: Photo[], edits: Edits, lap: number):
   const walls = placed.map(p => p.wall), first = Date.UTC(steps[0].year, 0, 1);
   return {
     stops, quiet: [...quiet, ...off].map(v => makeStop(v, edits, lap)), total: inRange.length, autoTarget: 0, maxTarget: 0,
-    from: Math.min(first, ...ordered(walls)), to: Math.max(time.at(-1)!, ...ordered(walls)), title: edits.title || `${steps[0].year} to ${steps.at(-1)!.year}`, homes,
+    from: Math.min(first, ...ordered(walls)), to: Math.max(time.at(-1)!, ...ordered(walls)), title: edits.title || `${steps[0].year} to ${steps.at(-1)!.year}`, homes, reach: edits.reach ?? 25,
   };
 }

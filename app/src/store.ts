@@ -1,6 +1,6 @@
 import type { Song } from './music';
 import type { Person } from './people';
-import type { Edits, Photo, Stop } from './types';
+import type { Edits, Photo } from './types';
 
 // Keeps the trip in this browser. Everything still works, minus the remembering, if storage is refused.
 let db: Promise<IDBDatabase | null> | null = null;
@@ -28,27 +28,27 @@ async function tx<T>(store: string, mode: IDBTransactionMode, run: (s: IDBObject
 export let storageFailed = false;
 const guard = (p: Promise<unknown>) => p.then(() => {}, () => { storageFailed = true; });
 
-export const savePhotos = (photos: Photo[]) => guard(tx('photos', 'readwrite', s => { for (const { file, ...p } of photos) if (p.view) s.put(p); }));
-export const removePhotos = (ids: string[]) => guard(tx('photos', 'readwrite', s => { for (const id of ids) s.delete(id); }));
-export const saveEdits = (e: Edits) => guard(tx('meta', 'readwrite', s => { s.put(e, 'edits'); }));
-export async function load(): Promise<{ photos: Photo[]; edits: Edits | null }> {
-  try {
-    return { photos: (await tx<Photo[]>('photos', 'readonly', s => s.getAll())) ?? [], edits: (await tx<Edits>('meta', 'readonly', s => s.get('edits'))) ?? null };
-  } catch { return { photos: [], edits: null }; }
+/** Two people can both have the same photo, so each has their own copy of it. */
+const keyed = (p: Photo) => (p.who ? `${p.who}/${p.id}` : p.id);
+export const savePhotos = (photos: Photo[]) => guard(tx('photos', 'readwrite', s => { for (const { file, ...p } of photos) if (p.view) s.put({ ...p, id: keyed(p) }); }));
+export const removePhotos = (photos: Photo[]) => guard(tx('photos', 'readwrite', s => { for (const p of photos) s.delete(keyed(p)); }));
+/** Everyone's journey but the photos: the one being worked on, the rest, and where in the list it goes. */
+export const saveLives = (edits: Edits, others: Person[], slot: number) => guard(tx('meta', 'readwrite', s => { s.put(edits, 'edits'); s.put(others.map(p => p.life), 'people'); s.put(slot, 'slot'); }));
+const get = async <T>(key: string, or: T): Promise<T> => { try { return (await tx<T>('meta', 'readonly', s => s.get(key))) ?? or; } catch { return or; } };
+export async function load(id: () => string): Promise<{ photos: Photo[]; edits: Edits | null; people: Person[]; slot: number }> {
+  const edits = await get<Edits | null>('edits', null), me = edits?.me?.id ?? id(), raw = await get<any[]>('people', []);
+  let photos: Photo[] = [];
+  try { photos = (await tx<Photo[]>('photos', 'readonly', s => s.getAll())) ?? []; } catch { /* None, then. */ }
+  // Kept from before there could be more than one person.
+  const plain = photos.filter(p => !p.who);
+  if (plain.length) { const moved = plain.map(p => ({ ...p, who: me })); await savePhotos(moved); if (!storageFailed) await guard(tx('photos', 'readwrite', s => { for (const p of plain) s.delete(p.id); })); }
+  const of = new Map<string, Photo[]>();
+  for (const p of photos) { const who = p.who ?? me; of.set(who, [...(of.get(who) ?? []), { ...p, who, id: p.who ? p.id.slice(p.who.length + 1) : p.id }]); }
+  return { photos: of.get(me) ?? [], edits: edits && { ...edits, me: { ...edits.me, id: me } }, people: raw.filter(l => l?.me?.id).map(life => ({ life, photos: of.get(life.me.id) ?? [] })), slot: await get('slot', 0) };
 }
-/** The heavy part, their photos, is kept apart so that changing a name does not write it all again. */
-export const savePeople = (list: Person[]) => guard(tx('meta', 'readwrite', s => { s.put(list.map(({ stops, ...p }) => p), 'people'); }));
-export const saveStops = (p: Person) => guard(tx('meta', 'readwrite', s => { s.put(p.stops!.map(({ within, over, ...o }) => o), 'stops:' + p.id); }));
-export const dropStops = (id: string) => guard(tx('meta', 'readwrite', s => { s.delete('stops:' + id); }));
-export async function loadPeople(): Promise<Person[]> {
-  try {
-    const list = (await tx<Person[]>('meta', 'readonly', s => s.get('people'))) ?? [];
-    return await Promise.all(list.map(async p => (p.life ? p : { ...p, stops: (await tx<Stop[]>('meta', 'readonly', s => s.get('stops:' + p.id))) ?? [] })));
-  } catch { return []; }
-}
-export async function countPeople() { try { return ((await tx<Person[]>('meta', 'readonly', s => s.get('people'))) ?? []).length; } catch { return 0; } }
+export const countPeople = async () => (await get<any[]>('people', [])).filter(l => l?.me?.id).length;
+export const savedEdits = () => get<Edits | null>('edits', null);
 export const saveSongs = (songs: Song[]) => guard(tx('meta', 'readwrite', s => { s.put(songs, 'songs'); }));
 export async function loadSongs(): Promise<Song[]> { try { return (await tx<Song[]>('meta', 'readonly', s => s.get('songs'))) ?? []; } catch { return []; } }
-export async function savedEdits(): Promise<Edits | null> { try { return (await tx<Edits>('meta', 'readonly', s => s.get('edits'))) ?? null; } catch { return null; } }
 export async function countSaved() { try { return (await tx<number>('photos', 'readonly', s => s.count())) ?? 0; } catch { return 0; } }
 export const clear = () => guard(Promise.all([tx('photos', 'readwrite', s => { s.clear(); }), tx('meta', 'readwrite', s => { s.clear(); })]));

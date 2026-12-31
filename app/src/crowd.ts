@@ -1,4 +1,5 @@
-import { clamp } from './geo';
+import { DAY } from './dates';
+import { clamp, km } from './geo';
 import type { Timeline } from './timeline';
 import type { Stop } from './types';
 
@@ -28,39 +29,53 @@ export const dateAt = (c: Clock, t: number) => mix(c, t, 0);
 export const timeAt = (c: Clock, date: number) => (!c.length || date > c.at(-1)![1] ? Infinity : date < c[0][1] ? -Infinity : mix(c, date, 1));
 
 type At = { lat: number; lon: number };
-export interface Track { from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At }[] }
+export interface Track { from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At; /** In the same vehicle as the one being followed. */ ride?: boolean }[] }
 const TRAVEL = 1.3, LEAST = 0.6;
+/** Two people arriving in one place from another within this long, went together. */
+const TOGETHER = 3 * DAY, near = (a: At, b: At) => km(a, b) < 25;
 
 /**
  * Where somebody in the background is all through another person's run. Each move takes about a second however long
  * it really took, arriving on the right date. When years go by in a moment, only the last of a flurry is shown.
  */
-export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, clock: Clock): Track | null {
+export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, clock: Clock, lead?: { stops: Stop[]; tl: Timeline }): Track | null {
   const stops = p.stops.filter(s => s.span);
   if (!stops.length || !clock.length) return null;
   // Shown from birth only if it is known where they lived then, not at the first place they took a photo.
-  const from = timeAt(clock, Math.min((stops[0].lived && p.born) || Infinity, stops[0].span![0])), to = p.died === undefined ? Infinity : timeAt(clock, p.died);
+  const from = timeAt(clock, Math.min((stops[0].lived ? p.born : undefined) ?? Infinity, stops[0].span![0])), to = p.died === undefined ? Infinity : timeAt(clock, p.died);
   if (from === Infinity || to === -Infinity) return null;
-  let start: At = stops[0], latest = -Infinity;
+  let start: At = stops[0], latest = -Infinity, rode = 0;
+  const legs = lead?.tl.segs.filter(s => s.kind === 'fly') ?? [];
   const moves: Track['moves'] = [];
   for (const s of stops.slice(1)) {
     latest = Math.max(latest, s.span![0]);
-    const t1 = timeAt(clock, latest), last = moves.at(-1);
+    const last = moves.at(-1), at0 = last?.b ?? start;
+    const mate = legs.findIndex((l, i) => { const to = lead!.stops[l.to]; return i >= rode && !!to.span && Math.abs(to.span[0] - s.span![0]) <= TOGETHER && near(to, s) && near(lead!.stops[l.from], at0) && km(to, at0) > 3; });
+    if (mate >= 0) {
+      const l = legs[mate], t0 = l.t0, t1 = l.t0 + l.dur;
+      rode = mate + 1;
+      if (t1 > to) break;
+      if (last && last.t1 > t0) { last.t1 = Math.max(last.t0 + 0.01, t0); }
+      moves.push({ t0, t1, a: at0, b: s, ride: true });
+      continue;
+    }
+    const t1 = timeAt(clock, latest);
     if (t1 === Infinity || t1 > to) break;
     if (t1 <= Math.max(0, from)) { start = s; continue; }
-    const at = last?.b ?? start;
+    const at = at0;
     if (Math.abs(at.lat - s.lat) < 0.005 && Math.abs(at.lon - s.lon) < 0.005) continue;
-    if (last && t1 < last.t1 + LEAST) { last.b = s; continue; }
-    moves.push({ t0: Math.max(last?.t1 ?? Math.max(0, from), t1 - TRAVEL), t1: Math.max(t1, Math.max(0, from) + 0.3), a: at, b: s });
+    if (last && !last.ride && t1 < last.t1 + LEAST) { last.b = s; continue; }
+    const t0 = Math.max(last?.t1 ?? Math.max(0, from), t1 - TRAVEL);
+    moves.push({ t0, t1: Math.max(t1, t0 + (last ? LEAST : 0.3)), a: at, b: s });
   }
   return { from, to, start, moves };
 }
 /** Where they are, how far through a move, and how much they are here at all: they come and go gently. */
-export function whereAt(k: Track, t: number): { a: At; b: At; u: number; here: number; since: number } {
+export function whereAt(k: Track, t: number): { a: At; b: At; u: number; here: number; since: number; ride?: boolean } {
   const here = clamp((t - k.from) / 0.5, 0, 1) * clamp((k.to - t) / 1 + 1, 0, 1);
   let m: Track['moves'][0] | undefined;
   for (const x of k.moves) { if (x.t0 > t) break; m = x; }
-  return m ? { a: m.a, b: m.b, u: clamp((t - m.t0) / Math.max(0.01, m.t1 - m.t0), 0, 1), here, since: t - m.t1 } : { a: k.start, b: k.start, u: 1, here, since: Infinity };
+  return m ? { a: m.a, b: m.b, u: clamp((t - m.t0) / Math.max(0.01, m.t1 - m.t0), 0, 1), here, since: t - m.t1, ride: m.ride } : { a: k.start, b: k.start, u: 1, here, since: Infinity };
 }
 
 export interface Bubble { x: number; y: number; r: number; /** Stays where it is. */ fixed?: boolean }

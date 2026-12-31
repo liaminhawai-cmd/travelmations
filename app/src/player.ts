@@ -104,7 +104,7 @@ export class Player {
   /** Where the others are at each moment of this run. */
   private follows() {
     const clock = this.everyone.length > 1 ? clockOf(this.stops, this.tl) : [];
-    this.tracks = this.everyone.map((p, i) => (i === this.lead ? null : trackOf(p, clock)));
+    this.tracks = this.everyone.map((p, i) => (i === this.lead ? null : trackOf(p, clock, { stops: this.stops, tl: this.tl })));
   }
   set(stops: Stop[], tl: Timeline, title: string, everyone: Cast[] = [], lead = -1) {
     this.everyone = everyone; this.lead = lead;
@@ -450,9 +450,9 @@ export class Player {
       if (!t) return;
       const w = whereAt(t, this.time);
       if (w.here <= 0) return;
-      const go = geoInterpolate([w.a.lon, w.a.lat], [w.b.lon, w.b.lat]), u = easeCubicInOut(w.u), at = go(u), q = project(cam, at[1], at[0]);
+      const go = geoInterpolate([w.a.lon, w.a.lat], [w.b.lon, w.b.lat]), riding = w.ride && w.u < 1 && moving, u = easeCubicInOut(w.u), at = go(u), q = riding ? { ...moving, seen: true, z: 1 } : project(cam, at[1], at[0]);
       // The way they came, fading once they are there.
-      const trail = w.a === w.b ? 0 : 1 - clamp(w.since / 0.9, 0, 1);
+      const trail = w.a === w.b || w.ride ? 0 : 1 - clamp(w.since / 0.9, 0, 1);
       if (trail > 0) {
         x.beginPath();
         let down = false, was = 0;

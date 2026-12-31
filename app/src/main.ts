@@ -22,31 +22,30 @@ import { buildTimeline, findPhoto, segAt, settled, type Music, type Timeline } f
 import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
 import { AUDIO, DEFAULT_SYNC, drawMusic, planOf, readSong, scoreOf, type Song } from './music';
 import { NORMAL, drawTune, type Tune } from './tune';
-import { askPlaces, drawCast, faceEl } from './cast';
+import { askPlaces, askSame, askWho, drawCast, faceEl } from './cast';
 import { COLOURS } from './faces';
 import { peopleFrom, askAs, placesIn, readSheet, type Row, type Spot } from './family';
-import { cast, onward, runs, titleOf, unpack, type Cast, type Person } from './people';
+import { cast, castOf, combine, findSame, inkOf, lifeOf, merge, onward, runs, short, styleIn, styleOf, titleOf, unpack, type Cast, type Person } from './people';
 import { Soundtrack } from './soundtrack';
 import * as store from './store';
-import type { Edits, Photo, Size, Stop } from './types';
+import type { Edits, Me, Photo, Size, Stop } from './types';
 
-const fresh = (): Edits => ({ pick: {}, size: {}, stops: {} });
-let photos: Photo[] = [], edits = fresh(), trip: Trip = buildTrip([], edits);
+type Life = Person['life'];
+const fresh = (me: Partial<Me> = {}): Life => ({ pick: {}, size: {}, stops: {}, me: { id: newId(), ...me } });
+let photos: Photo[] = [], edits: Life = fresh(), trip: Trip = buildTrip([], edits);
 let isSample = false, busy = false, lap = 0, skipped = new Set<string>();
 const undos: (() => void)[] = [];
-/** Everyone else on the map, and whose run is showing. */
-let people: Person[] = [], following = '';
-const ME = () => edits.me?.id ?? 'me';
-/** You as well, if there is anything of yours to show. */
-function everyone(): Cast[] {
-  const { me } = edits, mine: Cast = { id: ME(), name: me?.name ?? '', face: me?.face, born: edits.born ?? me?.born, lead: me?.lead !== false, stops: trip.stops, title: trip.title };
-  return [...(trip.stops.length ? [mine] : []), ...people.map(cast)];
-}
-let turns: Cast[] = [];
-/** The run on screen: yours, unless the camera is following somebody else. */
-const now = () => turns.find(p => p.id === following) ?? turns[0];
+/**
+ * Whoever is on screen is the one being worked on: `photos` and `edits` are theirs. Everyone else waits in `people`,
+ * just as complete, and `slot` is where in the list the one on screen belongs.
+ */
+let people: Person[] = [], slot = 0;
+const ME = () => edits.me.id;
+const list = (): Person[] => people.toSpliced(slot, 0, { life: edits, photos });
+/** Everyone as they are shown, and those the camera follows, oldest first. */
+let crowd: Cast[] = [], turns: Cast[] = [];
+const now = (): Cast | undefined => crowd[slot];
 const stopsNow = () => now()?.stops ?? [];
-const mineNow = () => !now() || now().id === ME();
 const player = new Player($('view') as HTMLCanvasElement);
 const sound = (player.sound = new Soundtrack());
 let songs: Song[] = [], listening = '';
@@ -129,24 +128,25 @@ function rebuild() {
   player.plain = !!edits.plain; $('simple').setAttribute('aria-pressed', String(!!edits.plain)); $('unfold').setAttribute('aria-pressed', String(!!edits.unfold));
   sound.arrange(planOf(songs, edits.playout)); sound.volume = edits.volume ?? 0.8; drawTune($('tune'), tuning);
   sharpen();
-  const all = everyone(), was = trip;
+  const all = crowd = list().map((p, i) => (i === slot ? castOf(p, trip) : cast(p))), was = trip;
   turns = runs(all);
-  const it = now(), i = turns.indexOf(it);
-  player.next = i < turns.length - 1;
-  // Yours as well, for the list in the timeline.
-  const jobs = [...new Set([it?.stops ?? [], trip.stops])].map(plot).filter(j => j !== null);
+  const it = all[slot], i = turns.indexOf(it), many = all.filter(p => p.stops.length).length > 1;
+  // Someone in the background can still be looked at on their own. Nobody comes after them.
+  player.next = i >= 0 && i < turns.length - 1;
+  // The list in the timeline has its own copies of the stops where a life has ended.
+  const jobs = [...new Set([it.stops, trip.stops])].map(plot).filter(j => j !== null);
   routing = jobs.length ? Promise.all(jobs).then(() => {}) : null;
   routing?.then(() => { if (trip !== was) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(true); });
   const old = player.tl, from = player.time;
   const { tl, at } = refit((old, tl) => { const t = anchor ? findPhoto(tl, anchor) : null; return t !== null && !wasPlaying ? t : seg && old.dur ? samePlace(old, tl, from) : from; });
   player.mode = 'trip'; player.speed = edits.speed ?? 1;
-  player.set(stopsNow(), tl, it ? titleOf(it, turns.length > 1) : trip.title, all, all.findIndex(p => p.id === it?.id));
-  drawTurns(all);
+  player.set(stopsNow(), tl, titleOf(it, many), all, slot);
+  drawTurns();
   const t = anchor ? findPhoto(tl, anchor) : null;
   if (seg && old.dur) player.time = at;
   if (anchor && player.selected && t === null) player.selected = null;
   drawTrack(); editor.render(); tick(); tools();
-  const n = mineNow() ? missingCount() : 0;
+  const n = missingCount();
   $('missing').hidden = !n;
   $('missing').textContent = `${plural(n, 'photo')} to place`;
 }
@@ -157,35 +157,70 @@ function sharpen() {
   if (soft.length) each(soft, 2, async p => { if (await upgrade(p)) { player.refresh(p.id); if (!isSample) await store.savePhotos([p]); } });
 }
 
-function remember(undo: () => void) { undos.push(undo); if (undos.length > 100) undos.shift(); }
+/** Undoing goes back to the person it was done to first. */
+function remember(undo: () => void) {
+  const who = ME();
+  undos.push(() => { if (ME() !== who) swap(who); undo(); });
+  if (undos.length > 100) undos.shift();
+}
 function change(edit: (e: Edits) => void) {
-  const before = JSON.stringify(edits);
+  const before = JSON.stringify(edits), ink = inkOf(edits);
   edit(edits);
   if (JSON.stringify(edits) === before) return;
+  if (inkOf(edits) !== ink) edits.me.changed = Date.now();
   remember(() => { edits = JSON.parse(before); });
   save(); rebuild();
 }
 let saveTimer = 0;
-function save() { if (isSample) return; clearTimeout(saveTimer); saveTimer = window.setTimeout(() => store.saveEdits(edits), 300); }
+function save() { if (isSample) return; clearTimeout(saveTimer); saveTimer = window.setTimeout(() => store.saveLives(edits, people, slot), 300); }
+/** Puts somebody else on screen and under the pen. Speed, feel and the like stay as they are. */
+function swap(id: string): boolean {
+  const all = list(), i = all.findIndex(p => p.life.me.id === id);
+  if (i < 0 || i === slot) return i >= 0;
+  const style = styleOf(edits), to = all[i];
+  all[slot] = { ...all[slot], life: lifeOf(edits) };
+  people = all.toSpliced(i, 1); slot = i;
+  photos = to.photos; edits = { ...lifeOf(to.life), ...style };
+  player.selected = null; editor.open = null; skipped = new Set();
+  save();
+  return true;
+}
+/** Everything as it is now, to come back to. */
+function snapshot() {
+  const was = { photos, edits: JSON.stringify(edits), people, slot };
+  return () => {
+    const extra = list().flatMap(p => p.photos);
+    ({ photos, people, slot } = was); edits = JSON.parse(was.edits);
+    save();
+    if (!isSample) { const keep = new Set(list().flatMap(p => p.photos.map(x => x.who + x.id))); store.removePhotos(extra.filter(x => !keep.has(x.who! + x.id))); store.savePhotos(list().flatMap(p => p.photos)); }
+  };
+}
 
 function reset() {
   player.pause(); player.forget(); forgetUrls();
-  photos = []; people = []; following = ''; edits = fresh(); undos.length = 0; skipped = new Set(); isSample = false; editor.open = null; lap = 0;
+  photos = []; people = []; slot = 0; edits = fresh(); undos.length = 0; skipped = new Set(); isSample = false; editor.open = null; lap = 0;
 }
 
 // ---------- import ----------
 async function add(found: Found[]) {
   if (busy) return toast('Still reading the last lot. Try again in a moment.');
   if (!found.length) return toast('Nothing in there to read.');
-  busy = true;
   if (isSample) reset();
-  const had = something();
+  if (!something() && await saved()) { await Promise.all([loadPlaces(), loadWorld()]); await restore(); rebuild(); }
+  // With more than one person here, they could be anybody's.
+  if (people.length) {
+    player.pause();
+    const who = await askWho($('fix') as HTMLDialogElement, crowd, ME());
+    if (who === null) return;
+    if (who) swap(who); else { const p = { life: fresh(), photos: [] }; people = [...people, p]; swap(p.life.me.id); }
+  }
+  busy = true;
+  const whose = edits.me.name && people.length ? ` to ${edits.me.name}’s journey` : '';
   player.pause(); player.selected = null;
   try {
-    if (!had && await saved()) ({ photos, edits, people } = await restore());
     view('work'); progress('Reading dates and places', 0);
     const [got] = await Promise.all([
-      readPhotos(found, new Set(photos.map(p => p.id)), (n, all) => progress(`Reading dates and places: ${n} of ${all}`, (n / all) * 0.3)),
+      readPhotos(found, new Set(photos.flatMap(p => [p.id])), (n, all) => progress(`Reading dates and places: ${n} of ${all}`, (n / all) * 0.3)),
       loadPlaces(), loadWorld(),
     ]);
     // Dropping the same folder again gives small copies their originals back.
@@ -197,7 +232,14 @@ async function add(found: Found[]) {
       if (something()) rebuild();
       return;
     }
+    // Ones that came in somebody's file go by another name there.
+    const old = new Set(photos.map(p => p.id)), before = got.photos.length;
+    got.photos = got.photos.filter(p => !old.has(short(p.id)));
+    got.repeats += before - got.photos.length;
+    for (const p of got.photos) p.who = ME();
     photos = [...photos, ...got.photos];
+    if (edits.me.lead === false) edits.me.lead = true;
+    edits.me.changed = Date.now(); save();
     borrowPlaces(photos);
 
     // Resize the likely picks first, so the trip can start before a thousand photos are done.
@@ -216,7 +258,7 @@ async function add(found: Found[]) {
     await each([...first], LANES, async p => { await run(p); progress(`Preparing pictures: ${++n} of ${first.size}`, 0.3 + (n / first.size) * 0.7); });
     const drop = () => { if (broken.length) { const b = new Set(broken); photos = photos.filter(p => !b.has(p)); } };
     drop();
-    const notes = [`Added ${plural(got.photos.length - broken.length, 'photo')}.`];
+    const notes = [`Added ${plural(got.photos.length - broken.length, 'photo')}${whose}.`];
     if (got.repeats) notes.push(`${got.repeats} already here.`);
     if (got.movies) notes.push(`${plural(got.movies, 'video')} skipped.`);
     if (got.raw) notes.push(`${plural(got.raw, 'raw file')} skipped.`);
@@ -251,8 +293,10 @@ function begin() {
   if (!calm) player.play();
 }
 async function restore() {
-  const [saved, others] = await Promise.all([store.load(), store.loadPeople()]);
-  return { people: others, photos: saved.photos, edits: { ...fresh(), ...(saved.edits ?? {}) } };
+  const saved = await store.load(ME);
+  ({ photos, people, slot } = saved);
+  edits = { ...fresh(), ...(saved.edits as Life | null) };
+  slot = Math.min(slot, people.length);
 }
 async function resume() {
   // Only went to the front page and back.
@@ -260,8 +304,9 @@ async function resume() {
   view('work'); progress('Opening your trip', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
   reset();
-  ({ photos, edits, people } = await restore());
+  await restore();
   view('play'); rebuild();
+  if (turns[0] && turns[0] !== now()) { swap(turns[0].id); rebuild(); }
   if (!turns.length && openMissing().length) fixMissing(() => begin()); else begin();
 }
 /** A timeline typed in by hand. Photos can come later, or never. */
@@ -269,18 +314,24 @@ async function life() {
   view('work'); progress('Opening the map', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
   if (isSample || !something()) reset();
-  if (!something() && await saved()) ({ photos, edits, people } = await restore());
+  if (!something() && await saved()) await restore();
   view('play'); rebuild(); going = true; showRoute();
 }
 /** A journey kept under a password. It brings its own settings, and any photos already here go into it. */
-async function unlocked(journey: Partial<Edits>) {
+async function unlocked(journey: Partial<Life>) {
   view('work'); progress('Opening the journey', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
   if (isSample || !something()) reset();
-  if (!something() && await saved()) ({ photos, edits, people } = await restore());
+  if (!something() && await saved()) await restore();
+  const id = journey.me?.id, has = !!id && list().some(p => p.life.me.id === id);
+  if (has) { swap(id); view('play'); rebuild(); begin(); return; }
+  // Somebody else is here already, so this goes in beside them.
+  if (edits.me.name) { const p: Person = { life: { ...fresh(journey.me), ...lifeOf(journey as Life) }, photos: [] }; people = [...people, p]; const undo = snapshot(); undos.push(() => { undo(); people = people.filter(o => o.life.me.id !== p.life.me.id); save(); }); swap(p.life.me.id); view('play'); rebuild(); begin(); return; }
   const before = JSON.stringify(edits);
   // What was typed in about someone else's places makes no sense here. What was done to photos still does.
-  edits = { ...fresh(), pick: edits.pick, size: edits.size, sync: edits.sync, volume: edits.volume, playout: edits.playout, ...journey };
+  edits = { ...fresh(), pick: edits.pick, size: edits.size, sync: edits.sync, volume: edits.volume, playout: edits.playout, ...journey, me: { ...edits.me, ...journey.me } };
+  for (const p of photos) p.who = ME();
+  if (!isSample) store.savePhotos(photos);
   remember(() => { edits = JSON.parse(before); });
   save(); view('play'); rebuild(); begin();
   toast(photos.length ? 'Your photos are in place.' : 'Now add photos. Each one opens at the place it was taken.', 9000);
@@ -295,6 +346,7 @@ async function sample() {
 
 // ---------- missing details ----------
 function afterDetails(undo: () => void, list: Photo[]) {
+  edits.me.changed = Date.now(); save();
   remember(() => { undo(); if (!isSample) store.savePhotos(list); });
   if (!isSample) store.savePhotos(list);
   rebuild();
@@ -362,11 +414,9 @@ const editor = new Editor({
     editor.render(); tools();
   },
   details, fixMissing: () => fixMissing(() => {}), close: () => editing(false),
-  startOver: () => { reset(); songs = []; sound.set([], planOf([])); store.clear().then(() => view('home')); },
+  startOver: () => { if (people.length) { editing(false); dropPerson(ME()); return; } reset(); songs = []; sound.set([], planOf([])); store.clear().then(() => view('home')); },
 });
 function editing(on: boolean) {
-  // Only your own journey can be changed here. Other people's are changed on their own computers.
-  if (on && !mineNow()) { if (!trip.stops.length) return toast('Only your own journey can be edited here, and there is none yet. Theirs can be changed on their computer, then added again.', 9000); follow(ME()); }
   if (on) { music(false); feel(false); }
   $('panel').hidden = !on;
   document.body.classList.toggle('editing', on);
@@ -403,7 +453,7 @@ new ResizeObserver(() => tools()).observe($('stage'));
 
 // ---------- timeline ----------
 function drawTrack() {
-  const stops = stopsNow();
+  const { stops } = player;
   let marked = -Infinity;
   const { segs, dur } = player.tl, pc = (t: number) => (t / dur) * 100 + '%';
   $('segs').replaceChildren(...segs.flatMap(s => {
@@ -544,9 +594,9 @@ $('feel').onclick = () => feel(!!$('tune').hidden);
 player.onStart = over => {
   if (saving) return;
   // Playing it all again goes back to the first person.
-  const first = over && turns.length > 1 && now() !== turns[0];
-  if (first) following = turns[0].id;
-  if (first || (sound.offset && (over || now() === turns[0]))) { sound.offset = 0; if (first) rebuild(); else retime(); }
+  const it = now()!, first = over && turns.includes(it) && it !== turns[0];
+  if (first) swap(turns[0].id);
+  if (first || (sound.offset && (over || it === turns[0] || !turns.includes(it)))) { sound.offset = 0; if (first) rebuild(); else retime(); }
 };
 /** Other songs after this one, or the same ones another number of times. What is playing plays on. */
 function replan(was = sound.reached) {
@@ -592,26 +642,39 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) sound
 const KIN = /\.(html?|csv)$/i;
 /** Moves the camera to somebody else, at the same date if they were about then. */
 function follow(id: string) {
-  const old = now(), to = turns.find(p => p.id === id);
-  if (!to || to === old) { if (to || id !== ME()) return; following = ''; return; }
-  const date = player.time > 0.05 && old ? dateAt(clockOf(old.stops, player.tl), player.time) : -Infinity, playing = player.playing;
-  following = id; player.selected = null; player.time = 0;
+  const old = now();
+  if (!old || id === ME() || !list().some(p => p.life.me.id === id)) return;
+  const date = player.time > 0.05 ? dateAt(clockOf(old.stops, player.tl), player.time) : -Infinity, playing = player.playing;
+  swap(id); player.time = 0;
   rebuild();
-  const t = timeAt(clockOf(to.stops, player.tl), date);
+  const t = timeAt(clockOf(stopsNow(), player.tl), date);
   player.seek(Number.isFinite(t) ? t : 0);
   if (playing) player.play();
 }
-/** A face for each person with a run of their own. */
-function drawTurns(all: Cast[]) {
-  const box = $('turns'), it = now();
-  box.hidden = turns.length < 2;
-  box.replaceChildren(...(box.hidden ? [] : turns.map(p => h('button', { title: `Follow ${p.name || 'this person'}`, 'aria-label': `Follow ${p.name || 'this person'}`, 'aria-pressed': String(p === it), onclick: () => follow(p.id) }, faceEl(p, COLOURS[all.findIndex(o => o.id === p.id) % COLOURS.length], 36)))));
+/** A face for each person with a run of their own, and for whoever is on screen. */
+function drawTurns() {
+  const box = $('turns'), it = now(), show = it && !turns.includes(it) ? [it, ...turns] : turns;
+  box.hidden = show.length < 2;
+  box.replaceChildren(...(box.hidden ? [] : show.map(p => h('button', { title: `Follow ${p.name || 'this person'}`, 'aria-label': `Follow ${p.name || 'this person'}`, 'aria-pressed': String(p === it), onclick: () => follow(p.id) }, faceEl(p, COLOURS[crowd.indexOf(p) % COLOURS.length], 36)))));
 }
-function alter(edit: (list: Person[]) => Person[]) {
-  const before = people;
-  people = edit(people);
-  remember(() => { people = before; if (!isSample) store.savePeople(people); });
-  if (!isSample) store.savePeople(people);
+/** Changes what is written about anybody, on screen or not. */
+function rewrite(id: string, edit: (e: Life) => void) {
+  if (id === ME()) return change(e => edit(e as Life));
+  const old = people.find(p => p.life.me.id === id)!, life: Life = JSON.parse(JSON.stringify(old.life));
+  edit(life); life.me.changed = Date.now();
+  const put = (from: Person, to: Person) => { people = people.map(p => (p.life.me.id === from.life.me.id ? to : p)); save(); };
+  const now = { ...old, life };
+  put(old, now); remember(() => put(now, old)); rebuild();
+}
+function dropPerson(id: string) {
+  const at = list().findIndex(p => p.life.me.id === id), gone = list()[at], name = gone.life.me.name, undo = snapshot();
+  if (id === ME()) swap((turns.find(p => p.id !== id) ?? crowd.find(p => p.id !== id)!).id);
+  people = people.filter(p => p !== gone && p.life.me.id !== id);
+  if (at < slot) slot--;
+  undos.push(undo);
+  if (!isSample) store.removePhotos(gone.photos);
+  save(); rebuild();
+  toast(`${name || 'They'} ${name ? 'was' : 'were'} taken off the map. Undo in the editor brings them back.`);
 }
 let resumeAfterKin = false;
 function kin() {
@@ -622,28 +685,27 @@ function kin() {
 function showKin() {
   const dialog = $('kin') as HTMLDialogElement;
   drawCast(dialog, {
-    people: () => (player.mode === 'trip' ? everyone() : []), me: ME,
+    people: () => (player.mode === 'trip' ? crowd.filter((p, i) => i !== slot || !blank()) : []), on: ME, colour: p => COLOURS[crowd.indexOf(p) % COLOURS.length],
     set: (id, c) => {
-      if (id === ME()) change(e => { e.me = { id: newId(), ...e.me, ...c }; if (c.born !== undefined && e.born !== undefined) { e.born = c.born; e.bornAs = 'year'; } });
-      else { alter(l => l.map(p => (p.id === id ? { ...p, ...c } : p))); rebuild(); }
+      rewrite(id, e => { Object.assign(e.me, c); if ('born' in c && hasLife(e)) { delete e.me.born; if (c.born === undefined) { delete e.born; delete e.bornAs; } else { e.born = c.born; e.bornAs = 'year'; } } });
       showKin();
     },
-    remove: id => {
-      const gone = people.find(p => p.id === id)!;
-      alter(l => l.filter(p => p.id !== id));
-      if (!isSample) store.dropStops(id);
-      if (gone.stops) { const undo = undos.pop()!; remember(() => { undo(); store.saveStops(gone); }); }
-      rebuild(); showKin();
-      if (!turns.length) { dialog.close(); view('home'); }
-      toast(`${gone.name || 'They'} ${gone.name ? 'was' : 'were'} taken off the map.`);
+    edit: id => { dialog.close(); if (id !== ME()) follow(id); player.pause(); going = false; showRoute(); },
+    create: name => {
+      const p: Person = { life: fresh({ name, lead: !crowd.some(o => o.stops.length), changed: Date.now() }), photos: [] };
+      if (blank()) edits = { ...p.life, ...styleOf(edits) }; else { people = [...people, p]; swap(p.life.me.id); }
+      dialog.close(); save(); view('play'); rebuild(); going = false; showRoute();
     },
+    remove: id => { dropPerson(id); showKin(); },
     bring: () => bring.click(),
-    close: () => { dialog.close(); if (resumeAfterKin) player.play(); },
-    start: () => { dialog.close(); if (turns.length) { following = turns[0].id; sound.offset = 0; player.time = 0; rebuild(); begin(); } },
+    close: () => { dialog.close(); if (player.mode === 'trip' && !stopsNow().length && turns.length) { swap(turns[0].id); rebuild(); } if (resumeAfterKin) player.play(); },
+    start: () => { dialog.close(); if (turns.length) { swap(turns[0].id); sound.offset = 0; player.time = 0; rebuild(); begin(); } },
   });
 }
+/** Nobody yet: what is on screen before anything has been added. */
+const blank = () => !photos.length && !hasLife(edits) && !edits.me.name;
 /** Journeys from other people's exported pages, and family sheets. Adding a newer copy takes the place of the old one. */
-async function gather(list: File[]) {
+async function gather(given: File[]) {
   if (busy) return toast('Still reading the last lot. Try again in a moment.');
   busy = true;
   ($('kin') as HTMLDialogElement).close(); player.pause();
@@ -652,36 +714,54 @@ async function gather(list: File[]) {
     if (isSample) reset();
     view('work'); progress('Opening their journeys', 0.2);
     await Promise.all([loadPlaces(), loadWorld()]);
-    if (!something() && await saved()) ({ photos, edits, people } = await restore());
-    for (const [i, f] of list.entries()) {
-      progress(`Opening ${f.name}`, 0.2 + (i / list.length) * 0.7);
+    if (!something() && await saved()) await restore();
+    for (const [i, f] of given.entries()) {
+      progress(`Opening ${f.name}`, 0.2 + (i / given.length) * 0.7);
       const base = f.name.replace(/\.[^.]+$/, '');
       try {
         if (/\.csv$/i.test(f.name)) got.push(...await fromSheet(f, notes));
         else {
-          const found = unpack(await f.text(), base);
-          await each(found.flatMap(p => p.stops!.flatMap(s => s.photos)), LANES, async p => { p.thumb = await small(p.view!).catch(() => p.view); });
+          const text = await f.text(), found = unpack(text, base);
+          // The first thing in an empty place sets the look of it.
+          if (blank() && !people.length && !got.length) Object.assign(edits, styleIn(text));
+          await each(found.flatMap(p => p.photos), LANES, async p => { p.thumb = await small(p.view!).catch(() => p.view); });
           got.push(...found);
         }
       } catch (e) { console.warn(e); notes.push(/\.csv$/i.test(f.name) ? `${f.name} could not be read. ${e instanceof Error ? e.message : ''}` : `${f.name} is not a web page exported from here, or was made by an older version.`); }
     }
-    const self = got.filter(p => p.id === ME()), others = [...new Map(got.filter(p => p.id !== ME()).map(p => [p.id, p])).values()];
-    if (self.length) notes.push('Left out your own file, since you are here already.');
-    if (others.length) {
-      alter(l => {
-        const next = [...l];
-        for (const p of others) {
-          const k = next.findIndex(o => o.id === p.id), old = next[k];
-          // What was set here about them stays, unless the new copy says something about it.
-          if (old) next[k] = { ...p, name: old.name || p.name, face: p.face ?? old.face, born: p.born ?? old.born, lead: old.lead }; else next.push(p);
-        }
-        return next;
-      });
-      for (const p of others) if (p.stops) await store.saveStops(p);
-      notes.unshift(`Added ${others.map(p => p.name || 'someone without a name').slice(0, 6).join(', ')}${others.length > 6 ? ` and ${others.length - 6} more` : ''}.`);
+    if (got.length) {
+      const undo = snapshot(), added: string[] = [], newer: string[] = [], same: string[] = [], called = (p: Person) => p.life.me.name || 'someone without a name';
+      let all = blank() ? [...people] : list();
+      const on = blank() ? '' : ME();
+      let at = on;
+      for (const p of got) {
+        const { i, sure } = findSame(all, p), old = all[i];
+        if (old && !sure && !(await askSame($('fix') as HTMLDialogElement, cast(old), cast(p)))) { all.push(p); added.push(called(p)); continue; }
+        if (!old) { all.push(p); added.push(called(p)); continue; }
+        const both = sure ? merge(old, p) : combine(old, p);
+        if (old.life.me.id === at) at = both.life.me.id;
+        (inkOf(both.life) !== inkOf(old.life) || both.photos.length !== old.photos.length ? newer : same).push(called(p));
+        all[i] = both;
+      }
+      const style = styleOf(edits), was = list().flatMap(p => p.photos);
+      slot = Math.max(0, all.findIndex(p => p.life.me.id === at));
+      photos = all[slot].photos; edits = { ...lifeOf(all[slot].life), ...style }; people = all.toSpliced(slot, 1);
+      undos.push(undo);
+      if (!isSample) {
+        const mine = all.flatMap(p => p.photos), keep = new Set(mine.map(x => x.who! + x.id));
+        await store.savePhotos(mine.filter(x => !was.includes(x)));
+        await store.removePhotos(was.filter(x => !keep.has(x.who! + x.id)));
+      }
+      save();
+      const say = (l: string[]) => l.slice(0, 8).join(', ') + (l.length > 8 ? ` and ${l.length - 8} more` : '');
+      if (same.length) notes.unshift(`No change to ${say(same)}.`);
+      if (newer.length) notes.unshift(`Updated ${say(newer)}.`);
+      if (added.length) notes.unshift(`Added ${say(added)}.`);
     }
     if (!something()) { view('home'); toast(notes.join(' ') || 'Nothing in there to add.', 9000); return; }
-    view('play'); following = ''; player.time = 0; rebuild(); player.time = 0; tick();
+    view('play'); player.time = 0; rebuild();
+    if (turns.length) { swap(turns[0].id); player.time = 0; rebuild(); }
+    player.time = 0; tick();
     if (!turns.length) { view('home'); toast(notes.join(' '), 9000); return; }
     toast(notes.join(' ') || 'Nothing in there to add.', notes.length > 1 ? 9000 : 4000);
     resumeAfterKin = false; showKin();
@@ -729,12 +809,11 @@ $('edit').onclick = () => editing(!!$('panel').hidden);
 $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
 $('export').onclick = async () => { player.pause(); music(false); feel(false); await routing; await Promise.all(turns.map(p => plot(p.stops)));
-  if (!edits.me) { edits.me = { id: newId() }; save(); turns = runs(everyone()); }
-  const all = everyone();
-  askExport($('out') as HTMLDialogElement, { everyone: all, me: all.find(p => p.id === ME()), named: name => { edits.me = { ...edits.me!, name: name || undefined }; save(); }, speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
+  const all = crowd.filter(p => p.stops.length);
+  askExport($('out') as HTMLDialogElement, { everyone: all, me: now(), named: name => change(e => { e.me!.name = name || undefined; }), speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
 let going = false;
-$('way').onclick = () => { if (!mineNow() && trip.stops.length) follow(ME()); going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
-function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
+$('way').onclick = () => { going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
+function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { who: () => (people.length ? edits.me.name || 'Somebody new' : ''), trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (!stopsNow().length) { swap(turns[0].id); rebuild(); } if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
 $('simple').onclick = () => {
   change(e => { e.plain = !e.plain || undefined; });
   if (!edits.plain && !player.satellite()) setTimeout(() => { if (!edits.plain && !player.satellite()) toast('The satellite map is not loading, so this is the simple one. Check the connection, or close some other tabs.', 9000); }, 5000);
@@ -793,12 +872,12 @@ function saver(on: boolean) {
   $('full').textContent = on ? 'Exit screensaver' : 'Screensaver';
 }
 player.onLap = () => {
-  const to = (turns.indexOf(now()) + 1) % Math.max(1, turns.length);
+  const to = (turns.indexOf(now()!) + 1) % Math.max(1, turns.length);
   if (!to) lap++;
   // The song carries on, and the next run is cut to wherever it has got to.
   // Songs set to play so many times start over once everyone has had a turn.
   if (songs.length) { const at = sound.offset + player.tl.dur / player.speed; sound.offset = !to && planOf(songs, edits.playout).back === null ? 0 : onward(scoreOf(songs, edits.playout), at); }
-  following = turns[to]?.id ?? '';
+  if (turns[to]) swap(turns[to].id);
   player.time = 0; player.selected = null;
   rebuild();
   player.time = 0;

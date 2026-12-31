@@ -102,7 +102,7 @@ export async function makeVideo(o: Look & { quality: Quality; shape: Shape }, pr
 }
 
 const PAGE_MB = 20;
-export const shownCount = (all: Cast[]) => runs(all).reduce((n, p) => n + p.stops.reduce((n, s) => n + s.shown.length, 0), 0);
+export const shownCount = (all: Cast[]) => all.reduce((n, p) => n + p.stops.reduce((n, s) => n + s.shown.length, 0), 0);
 /** Room for the photos is shared out, so more photos means lighter ones, not a bigger page. */
 export const pageMb = (all: Cast[], songs: Song[]) => Math.min(PAGE_MB, shownCount(all) * 0.16) + 5 + songs.reduce((n, s) => n + songBytes(s) * 1.34e-6, 0);
 /** Songs heavier than a decent MP3 are squeezed before going into a page. */
@@ -136,7 +136,8 @@ export async function makePage(o: Look, progress: Progress, signal: AbortSignal)
   const files: Packed['files'] = {}, names = new Map<Photo, string>();
   const room = (PAGE_MB * 1e6) / Math.max(1, shownCount(o.everyone));
   const jobs: (() => Promise<void>)[] = [];
-  for (const s of stops) for (const { photo } of s.shown) {
+  // Everybody's, so that the page can be carried on with, though only some are seen playing.
+  for (const p of o.everyone) for (const s of p.stops) for (const { photo } of s.shown) {
     const name = 'p' + names.size;
     names.set(photo, name);
     jobs.push(async () => {
@@ -157,7 +158,7 @@ export async function makePage(o: Look, progress: Progress, signal: AbortSignal)
     areas,
     title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, files,
     songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), plan: o.plan, music: o.music && { ...o.music, offset: 0 },
-    people: o.everyone.map(p => pack(p, leads.includes(p) ? x => (files[names.get(x)!] ? names.get(x) : undefined) : null)),
+    people: o.everyone.map(p => pack(p, x => (files[names.get(x)!] ? names.get(x) : undefined), leads.includes(p))),
   };
   const script = await text('./assets/viewer.js'), esc = title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">

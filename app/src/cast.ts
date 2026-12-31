@@ -12,9 +12,10 @@ export function faceEl(p: { name: string; face?: string }, colour: string, size:
   return e;
 }
 
+type Change = { name?: string; born?: number; died?: number; face?: string; lead?: boolean };
 export interface CastHost {
-  people(): Cast[]; me(): string;
-  set(id: string, change: { name?: string; born?: number; face?: string; lead?: boolean }): void;
+  people(): Cast[]; on(): string; colour(p: Cast): string;
+  set(id: string, change: Change): void; edit(id: string): void; create(name: string): void;
   remove(id: string): void; bring(): void; close(): void; start(): void;
 }
 export function sheet() {
@@ -25,24 +26,31 @@ export function sheet() {
 
 /** Who is on the map, and which of them the camera follows. */
 export function drawCast(dialog: HTMLDialogElement, host: CastHost) {
-  const all = host.people(), me = host.me(), focus = document.activeElement?.id, top = dialog.scrollTop, leads = all.filter(p => p.lead).length;
+  const all = host.people(), focus = document.activeElement?.id, top = dialog.scrollTop, leads = all.filter(p => p.lead).length, latest = new Date().getFullYear();
   const row = (p: Cast, i: number) => {
-    const year = h('input', { id: `ca-born${i}`, type: 'number', min: '1800', max: String(new Date().getFullYear()), placeholder: 'Year', value: p.born === undefined ? '' : String(new Date(p.born).getUTCFullYear()), onchange: () => { const y = +year.value; if (y >= 1800 && y <= new Date().getFullYear()) host.set(p.id, { born: Date.UTC(y, 0, 1) }); } });
-    const name = h('input', { id: `ca-name${i}`, type: 'text', value: p.name, placeholder: p.id === me ? 'Your name' : 'Their name', autocomplete: 'off', onchange: () => host.set(p.id, { name: name.value.trim() }) });
+    const year = (id: string, label: string, t: number | undefined, put: (t?: number) => void) => {
+      const box = h('input', { id, type: 'number', min: '1800', max: String(latest), placeholder: 'Year', value: t === undefined ? '' : String(new Date(t).getUTCFullYear()), onchange: () => { if (!box.value) put(); else if (+box.value >= 1800 && +box.value <= latest) put(+box.value); } });
+      return h('label', { htmlFor: id }, label, box);
+    };
+    const name = h('input', { id: `ca-name${i}`, type: 'text', value: p.name, placeholder: 'Their name', autocomplete: 'off', onchange: () => host.set(p.id, { name: name.value.trim() || undefined }) });
     return h('div', { className: 'person' },
-      h('button', { id: `ca-face${i}`, className: 'facebtn', title: 'Choose a face', 'aria-label': `Choose a face for ${p.name || 'this person'}`, onclick: () => askFace($('face') as HTMLDialogElement, p, face => host.set(p.id, { face })) }, faceEl(p, COLOURS[i % COLOURS.length], 56), h('span', {}, p.face ? 'Change' : 'Add face')),
-      h('div', { className: 'who' }, h('label', { htmlFor: `ca-name${i}` }, p.id === me ? 'You' : 'Name', name), h('label', { htmlFor: `ca-born${i}` }, 'Born', year)),
-      h('label', { className: 'tick', htmlFor: `ca-lead${i}` }, h('input', { id: `ca-lead${i}`, type: 'checkbox', checked: p.lead, disabled: p.lead && leads === 1, onchange: (e: Event) => host.set(p.id, { lead: (e.target as HTMLInputElement).checked }) }), p.id === me ? 'The camera follows you' : 'The camera follows them'),
-      p.id !== me && h('button', { id: `ca-out${i}`, onclick: () => host.remove(p.id) }, 'Remove'));
+      h('button', { id: `ca-face${i}`, className: 'facebtn', title: 'Choose a face', 'aria-label': `Choose a face for ${p.name || 'this person'}`, onclick: () => askFace($('face') as HTMLDialogElement, p, face => host.set(p.id, { face })) }, faceEl(p, host.colour(p), 56), h('span', {}, p.face ? 'Change' : 'Add face')),
+      h('div', { className: 'who' }, h('label', { htmlFor: `ca-name${i}` }, 'Name', name), year(`ca-born${i}`, 'Born', p.born, y => host.set(p.id, { born: y === undefined ? undefined : Date.UTC(y, 0, 1) })), year(`ca-died${i}`, 'Died', p.died, y => host.set(p.id, { died: y === undefined ? undefined : Date.UTC(y, 11, 31) }))),
+      h('div', { className: 'does' },
+        h('label', { className: 'tick', htmlFor: `ca-lead${i}` }, h('input', { id: `ca-lead${i}`, type: 'checkbox', checked: p.lead, onchange: (e: Event) => host.set(p.id, { lead: (e.target as HTMLInputElement).checked }) }), 'The camera follows them'),
+        h('button', { id: `ca-edit${i}`, onclick: () => host.edit(p.id) }, 'Edit their journey'),
+        all.length > 1 && h('button', { id: `ca-out${i}`, onclick: () => host.remove(p.id) }, 'Remove')));
   };
+  const fresh = h('input', { id: 'ca-new', type: 'text', placeholder: 'Name', autocomplete: 'off', onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); make(); } } }), make = () => { if (fresh.value.trim()) host.create(fresh.value.trim()); else fresh.focus(); };
   dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() },
     h('h2', { id: 'kin-title' }, 'People'),
     all.length ? h('p', { className: 'note' }, leads > 1 ? 'Each person the camera follows gets a run of their own, oldest first. Everybody else moves around in the background on the same dates.' : 'Tick more than one person and each gets a run of their own, oldest first.') : null,
     ...all.map(row),
     h('fieldset', {}, h('legend', {}, 'Add people'),
-      h('p', {}, h('b', {}, 'With photos: '), 'they make their own journey on their own computer, then choose Export, Web page and send you the file.'),
-      h('p', {}, h('b', {}, 'Without photos: '), 'send the family sheet to relatives. It opens in Excel, Numbers or Google Sheets, and one sheet can hold the whole family. They save it as CSV and send it back.'),
-      h('div', { className: 'row start' }, h('button', { id: 'ca-add', type: 'button', className: 'main', onclick: host.bring }, 'Add their files'), h('button', { id: 'ca-sheet', type: 'button', onclick: sheet }, 'Get the family sheet'))),
+      h('p', {}, h('b', {}, 'From their file: '), 'Export, Web page makes a file with everybody in it. Anyone can add that here, change or add to any of it, and send theirs back. Of two copies of a person the newer is kept, with the photos from both.'),
+      h('p', {}, h('b', {}, 'From a spreadsheet: '), 'send the family sheet to relatives. It opens in Excel, Numbers or Google Sheets, and one sheet can hold the whole family. They save it as CSV and send it back.'),
+      h('div', { className: 'row start' }, h('button', { id: 'ca-add', type: 'button', className: 'main', onclick: host.bring }, 'Add their files'), h('button', { id: 'ca-sheet', type: 'button', onclick: sheet }, 'Get the family sheet')),
+      h('p', {}, h('b', {}, 'By hand: '), 'type a name, then their homes and trips.'), h('div', { className: 'row start' }, fresh, h('button', { id: 'ca-make', type: 'button', onclick: make }, 'Add them'))),
     h('div', { className: 'end' }, h('button', { id: 'ca-done', type: 'button', className: all.length ? 'left' : '', onclick: host.close }, 'Close'), all.length > 0 && h('button', { id: 'ca-play', type: 'button', className: 'main', onclick: host.start }, 'Play from the start'))));
   dialog.oncancel = e => { e.preventDefault(); host.close(); };
   if (!dialog.open) dialog.showModal();
@@ -121,5 +129,28 @@ export function askPlaces(dialog: HTMLDialogElement, list: { text: string; guess
     dialog.oncancel = e => { e.preventDefault(); finish(null); };
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
+  });
+}
+
+/** Whose photos these are. Resolves with an id, an empty string for somebody new, or null if it was called off. */
+export function askWho(dialog: HTMLDialogElement, all: Cast[], on: string): Promise<string | null> {
+  return new Promise(ok => {
+    const done = (x: string | null) => { dialog.close(); ok(x); }, sorted = [...all].sort((a, b) => +(b.id === on) - +(a.id === on));
+    dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'fix-title' }, 'Whose photos are these?'),
+      h('div', { className: 'whose' }, sorted.map(p => h('button', { type: 'button', onclick: () => done(p.id) }, faceEl(p, COLOURS[all.indexOf(p) % COLOURS.length], 56), p.name || 'No name yet'))),
+      h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: () => done(null) }, 'Cancel'), h('button', { type: 'button', onclick: () => done('') }, 'Somebody new'))));
+    dialog.oncancel = e => { e.preventDefault(); done(null); };
+    dialog.showModal();
+  });
+}
+/** Two people by the same name, made separately. */
+export function askSame(dialog: HTMLDialogElement, here: Cast, got: Cast): Promise<boolean> {
+  return new Promise(ok => {
+    const done = (x: boolean) => { dialog.close(); ok(x); }, n = (p: Cast) => p.stops.reduce((n, s) => n + s.shown.length, 0), about = (p: Cast) => `${p.stops.length} places, ${n(p)} photos`;
+    dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'fix-title' }, `Is this the same ${got.name}?`),
+      h('p', {}, `There is a ${here.name} here already, with ${about(here)}. The one in the file has ${about(got)}.`), h('p', { className: 'note' }, 'If they are the same, the homes, trips and photos from both are put together.'),
+      h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: () => done(false) }, 'Someone else'), h('button', { type: 'button', id: 'same-yes', className: 'main', onclick: () => done(true) }, 'The same person'))));
+    dialog.oncancel = e => { e.preventDefault(); done(false); };
+    dialog.showModal();
   });
 }

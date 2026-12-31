@@ -7,6 +7,8 @@ export type Precision = 'exact' | 'day' | 'month' | 'year';
 export type Source = 'exif' | 'sidecar' | 'filename' | 'nearby' | 'user';
 
 export interface Photo {
+  /** Whose journey it is in. */
+  who?: string;
   id: string;
   name: string;
   /** Instant, UTC ms. Used for ordering. */
@@ -31,6 +33,8 @@ export interface Photo {
   lite?: boolean;
   /** Not a photo: stands in for one end of a stay typed in by hand. */
   ghost?: boolean;
+  /** How much of the date to show, where that is less than is known. */
+  say?: Precision;
   /** The original, kept only until it has been resized. */
   file?: File;
 }
@@ -56,10 +60,13 @@ export interface Home {
 }
 
 /** Somewhere you went, typed in by hand. */
-export interface Stay { id: string; lat: number; lon: number; label: string; from: number; to: number; precision: Precision }
+export interface Stay { id: string; lat: number; lon: number; label: string; from: number; to: number; precision: Precision; /** How much of the date to show. The rest only keeps things in order. */ say?: Precision }
 
 /** One place in a journey written out in advance, and how you got there from the one before. */
-export interface Step { id: string; name: string; lat: number; lon: number; year: number; by: Mode; path?: [number, number][]; note?: string }
+export interface Step { id: string; name: string; lat: number; lon: number; year: number; by: Mode; path?: [number, number][]; note?: string; /** When exactly, where that is known, and how to put it. */ span?: [number, number]; dates?: string }
+
+/** `lead` is whether the camera follows them, unless it is false. `changed` settles which of two copies is newer. */
+export interface Me { id: string; name?: string; born?: number; died?: number; face?: string; lead?: boolean; changed?: number }
 
 /** Everything the user changed, kept apart from the photos so it can be undone or reset. */
 export interface Edits {
@@ -90,9 +97,11 @@ export interface Edits {
   /** How it moves, where that has been changed. */
   tune?: Tune;
   /** Whose journey this is, for when it is put together with others. */
-  me?: { id: string; name?: string; born?: number; face?: string; lead?: boolean };
+  me?: Me;
   /** Where home was. Unset means work it out, empty means there was none. */
   homes?: Home[];
+  /** Where home was worked out to be, for when most of the photos it was worked out from are not here. */
+  base?: Home[];
   /** Km within which photos are one stop, if not automatic. */
   reach?: number;
   /** Transport to the stop holding this photo. */

@@ -136,6 +136,7 @@ export function peopleFrom(s: Sheet, at: Map<string, Spot | undefined>): Person[
     if (!life.homes!.length) delete life.homes;
     if (!life.homes && !stays.length) return [];
     const d = death?.when;
-    return [{ id: 'sheet:' + key, name: rows[0].person, born: life.born, died: d ? Date.UTC(d.year, d.month ?? 12, d.month && d.day ? d.day - new Date(Date.UTC(d.year, d.month, 0)).getUTCDate() : 0) : undefined, lead: false, life }];
+    const died = d ? Date.UTC(d.year, d.month ?? 12, d.month && d.day ? d.day - new Date(Date.UTC(d.year, d.month, 0)).getUTCDate() : 0) : undefined;
+    return [{ life: { ...life, me: { id: 'sheet:' + key, name: rows[0].person, died, lead: false, changed: Date.now() } }, photos: [] }];
   });
 }

@@ -37,10 +37,12 @@ Add songs with the Music button, or drop audio files on the page. The beat is fo
 
 The People button puts more than one journey on the same globe. Everyone moves by the same calendar as a small face, and the camera follows whoever is ticked. Tick several and each gets a run of their own, oldest first, with the others in the background.
 
-- **With photos:** each person makes their own on their own computer and exports the web page. That file is what gets added. A newer copy replaces the older one.
-- **Without photos:** relatives fill in the family sheet, a CSV with a row for each home or trip. One sheet can hold a whole family. Leaving dates are not needed, a year is enough for any date, and places that could be more than one town are checked when it is added.
+- **Everybody can be edited** by whoever has the page open: homes, trips, photos, faces and dates. People can be added by hand, from a file or from a spreadsheet.
+- **Sharing a file:** the exported web page holds everybody in it, ready to carry on with. Anyone can add it to their own copy of the site, change or add to any of it, and send theirs back. Of two copies of a person the newer is kept, with the photos from both. Two separate write-ups of one person are put together.
+- **The family sheet** is a CSV with a row for each home or trip. One sheet can hold a whole family. Leaving dates are not needed, a year is enough for any date, and places that could be more than one town are checked when it is added.
+- **Travelling together:** people who go from one place to another within a few days of each other share the vehicle.
 
-Nothing in an added file is run, only its data is read. Exports carry the names, faces, birth dates to the month, and moves of everyone on the map.
+Nothing in an added file is run, only its data is read. Exported pages are not encrypted. They carry the names, faces, birth dates to the month, homes and trips of everyone on the map, so send them only to people who should have all that. `.gitignore` keeps them out of here.
 
 ## Working on it
 

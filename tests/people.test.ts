@@ -4,7 +4,8 @@ import { clockOf, dateAt, spread, timeAt, trackOf, whereAt } from '../app/src/cr
 import { TEMPLATE, findPlace, parseCsv, parseWhen, peopleFrom, placesIn, readSheet } from '../app/src/family';
 import { loadWorld } from '../app/src/geography';
 import { setPlaces } from '../app/src/places';
-import { cast, pack, runs, unpack, type Person } from '../app/src/people';
+import { cast, combine, merge, pack, runs, unpack, type Person } from '../app/src/people';
+import type { Photo } from '../app/src/types';
 import { buildTimeline } from '../app/src/timeline';
 
 beforeAll(async () => { setPlaces(readFileSync(new URL('../app/src/data/cities.txt', import.meta.url), 'utf8')); await loadWorld(); });
@@ -16,7 +17,7 @@ const FAMILY = HEAD + `Joan,Born,Ballarat,Vic,14/3/1938,
 ,Home,Cairns,Queensland,1990,
 ,Died,,,2015,
 Pat,Born,Leeds,England,1970,
-,Home,Werribee,Victoria,1994,
+,Home,Traralgon,Victoria,1994,
 ,Home,Perth,WA,1994,
 ,Trip,Tokyo,Japan,2001,
 `;
@@ -48,23 +49,28 @@ describe('the family sheet', () => {
   it('makes a life for each person, needing no leaving dates', () => {
     const { people, problems } = read(FAMILY + 'Pat,Trip,Paris,France,who knows,\n');
     expect(problems).toEqual(['Row 11, Pat: could not read the date "who knows".']);
-    expect(people.map(p => p.name)).toEqual(['Joan', 'Pat']);
+    expect(people.map(p => cast(p).name)).toEqual(['Joan', 'Pat']);
     const joan = cast(people[0]);
     expect(joan.stops.map(s => s.name)).toEqual(['Ballarat', 'Geelong', 'Rome', 'Geelong', 'Cairns']);
     expect(joan.stops.at(-1)!.dates).toBe('1990 to 2015');
     expect(joan.title).toBe('1938 to 2015');
     expect(new Date(joan.stops.at(-1)!.span![1]).getUTCFullYear()).toBe(2015);
     // Two moves in one year stay in the order written.
-    expect(cast(people[1]).stops.map(s => s.name)).toEqual(['Leeds', 'Werribee', 'Perth', 'Tokyo', 'Perth']);
+    expect(cast(people[1]).stops.map(s => s.name)).toEqual(['Leeds', 'Traralgon', 'Perth', 'Tokyo', 'Perth']);
   });
 });
 
+const page = (x: unknown) => `<html><script type="application/json" id="trip">${JSON.stringify(x).replace(/</g, '\\u003c')}</script></html>`;
+const JPG = 'data:image/jpeg;base64,AAAA';
+/** Weeks of photos in two towns, with home in between. */
+const snaps = (): Photo[] => ([[-37.81, 144.96, 0, 40], [-33.87, 151.21, 60, 30], [-37.81, 144.96, 90, 40], [-27.47, 153.03, 150, 25]] as const).flatMap(([lat, lon, day, n]) => Array.from({ length: n }, (_, i) => { const t = Date.UTC(2015, 0, 1 + day + Math.floor(i / 5), 1, i); return { id: `secret name ${day}-${i}.jpg-99`, name: '', t, wall: t, precision: 'exact', timeSource: 'exif', placeSource: 'exif', lat, lon, modified: 0, aspect: 1.5, score: (i * 7) % 5, hash: '', view: new Blob(['x']) } as Photo; }));
+
 describe('several people at once', () => {
-  const people = () => read(FAMILY).people;
+  const people = () => read(FAMILY).people, led = (p: Person): Person => ({ ...p, life: { ...p.life, me: { ...p.life.me, lead: true } } });
   it('gives leads a run each, oldest first, and somebody always one', () => {
     const [a, b] = people();
-    expect(runs([cast({ ...b, lead: true }), cast({ ...a, lead: true })]).map(p => p.name)).toEqual(['Joan', 'Pat']);
-    expect(runs([cast({ ...b, lead: true }), cast(a)]).map(p => p.name)).toEqual(['Pat']);
+    expect(runs([cast(led(b)), cast(led(a))]).map(p => p.name)).toEqual(['Joan', 'Pat']);
+    expect(runs([cast(led(b)), cast(a)]).map(p => p.name)).toEqual(['Pat']);
     expect(runs([cast(b), cast(a)]).map(p => p.name)).toEqual(['Joan']);
     expect(runs([])).toEqual([]);
   });
@@ -83,6 +89,36 @@ describe('several people at once', () => {
     expect(whereAt(j, 0)).toMatchObject({ here: 1, a: { name: 'Geelong' } });
     expect(whereAt(j, theirs.dur).here).toBe(0);
   });
+  it('puts people who travelled together in the same vehicle', () => {
+    const [joan] = people(), a = cast(joan), rome = a.stops[2], tl = buildTimeline(a.stops), clock = clockOf(a.stops, tl), fly = tl.segs.find(s => s.kind === 'fly' && s.to === 2)!;
+    const went = trackOf({ stops: [a.stops[1], rome] }, clock, { stops: a.stops, tl })!.moves[0];
+    expect(went).toMatchObject({ ride: true, t0: fly.t0, t1: fly.t0 + fly.dur });
+    const later = { ...rome, span: [rome.span![0] + 20 * 86_400_000, rome.span![1]] } as typeof rome;
+    expect(trackOf({ stops: [a.stops[1], later] }, clock, { stops: a.stops, tl })!.moves[0].ride).toBeUndefined();
+  });
+  it('carries photos over so the journey looks the same and can go on being edited', () => {
+    const me: Person = { life: { pick: {}, size: {}, stops: {}, me: { id: 'c', name: 'Cat', changed: 5 } }, photos: snaps() }, was = cast(me), names = new Map<Photo, string>();
+    was.stops.forEach(s => s.shown.forEach(x => names.set(x.photo, 'p' + names.size)));
+    const text = page({ files: Object.fromEntries([...names.values()].map(n => [n, JPG])), people: [pack(was, x => names.get(x), true)] }), [got] = unpack(text), now = cast(got);
+    expect(text).not.toContain('secret name');
+    expect(now.stops.map(s => [s.name, s.home, s.dates, s.shown.map(x => x.size)])).toEqual(was.stops.map(s => [s.name, s.home, s.dates, s.shown.map(x => x.size)]));
+    // Changed over there, then brought back: the change is kept and so is every photo.
+    const back: Person = { ...got, life: { ...got.life, title: 'New', me: { ...got.life.me, changed: 9 } } }, both = merge(me, back);
+    expect(both.life.title).toBe('New');
+    expect(both.photos.length).toBe(me.photos.length);
+    expect(cast(both).stops.map(s => s.name)).toEqual(was.stops.map(s => s.name));
+    expect(merge(back, me).life.title).toBe('New');
+  });
+  it('puts together two separate write-ups of one person without losing either', () => {
+    const typed = people()[0], own: Person = { life: { pick: {}, size: {}, stops: {}, me: { id: 'c', name: 'Joan', changed: Date.now() + 1 } }, photos: snaps() };
+    for (const both of [combine(typed, own), combine(own, typed)]) {
+      expect(both.life.homes!.map(h => h.name)).toEqual(['Ballarat', 'Geelong', 'Cairns']);
+      expect(both.photos.length).toBe(own.photos.length);
+      const names = cast(both).stops.map(s => s.name);
+      for (const n of ['Ballarat', 'Rome', 'Cairns', 'Sydney', 'Brisbane']) expect(names).toContain(n);
+      expect(cast(both).lead).toBe(true);
+    }
+  });
   it('spreads faces out without hiding any', () => {
     const at = Array.from({ length: 9 }, () => ({ x: 100, y: 100, r: 16 })), out = spread([{ x: 100, y: 92, r: 22, fixed: true }, ...at]);
     expect(out[0]).toMatchObject({ x: 100, y: 92 });
@@ -90,12 +126,16 @@ describe('several people at once', () => {
     for (const p of out) expect(p.y).toBeLessThanOrEqual(100);
   });
   it('comes back from an exported page the same, and trusts nothing in it', () => {
-    const face = 'data:image/jpeg;base64,AAAA', me: Person = { ...people()[0], lead: true, face }, page = (x: unknown) => `<html><script type="application/json" id="trip">${JSON.stringify(x).replace(/</g, '\\u003c')}</script></html>`;
-    const [got] = unpack(page({ files: {}, people: [pack(cast(me), () => undefined)] })), was = cast(me);
-    expect(got).toMatchObject({ id: me.id, name: 'Joan', lead: true, face });
+    const face = 'data:image/jpeg;base64,AAAA', one = led(people()[0]), me: Person = { ...one, life: { ...one.life, me: { ...one.life.me, face } } };
+    const [got] = unpack(page({ files: {}, people: [pack(cast(me), () => undefined, true)] })), was = cast(me);
+    expect(cast(got)).toMatchObject({ id: was.id, name: 'Joan', lead: true, face });
     expect(cast(got).stops.map(s => [s.name, s.dates, s.home])).toEqual(was.stops.map(s => [s.name, s.dates, s.home]));
-    const bad = { files: { p0: 'javascript:alert(1)' }, people: [{ id: 'x', name: 5, face: 'http://x/y.png', stops: [{ lat: 'a', lon: 1 }, { lat: 1, lon: 2, by: 'rocket', shown: [{ file: 'p0' }] }] }] };
-    expect(unpack(page(bad))[0]).toMatchObject({ name: '', face: undefined, stops: [{ by: 'plane', shown: [] }] });
+    // It can be worked on: the homes and trips are still homes and trips.
+    expect(got.life.homes!.map(h => h.name)).toEqual(['Ballarat', 'Geelong', 'Cairns']);
+    const bad = { files: { p0: 'javascript:alert(1)' }, people: [{ id: 'x', name: 5, face: 'http://x/y.png', stops: [{ lat: 'a', lon: 1 }, { lat: 1, lon: 2, by: 'rocket', shown: [{ file: 'p0' }] }] }, { id: 'y', life: { homes: [{ lat: 1, lon: 2, name: { a: 1 } }, 7], pick: { a: 'x' }, tune: 5 } }] };
+    const [x, y] = unpack(page(bad));
+    expect(cast(x)).toMatchObject({ name: '', face: undefined, stops: [{ shown: [] }] });
+    expect(y.life).toEqual({ pick: {}, size: {}, stops: {}, legs: {}, joins: {}, homes: [{ from: null, lat: 1, lon: 2, name: '', country: '' }], me: { id: 'y', lead: false } });
     expect(() => unpack('<html></html>')).toThrow();
   });
 });

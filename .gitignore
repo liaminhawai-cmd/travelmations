@@ -1,3 +1,11 @@
 node_modules
 dist
 dist-single
+
+# Journeys are private. Exports and family sheets do not belong in here.
+/*.html
+!/index.html
+*.csv
+journey*.json
+*.mp4
+*.webm

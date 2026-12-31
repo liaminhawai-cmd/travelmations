@@ -7,7 +7,7 @@ import { MODES, vehicleIcon } from './transport';
 import { leaveOut, type Trip } from './trip';
 import type { Edits, Mode, Stop } from './types';
 
-export interface RouteHost { trip(): Trip; edits(): Edits; change(edit: (e: Edits) => void): void; undo(): void; canUndo(): boolean; close(): void }
+export interface RouteHost { /** Whose it is, if there is more than one person. */ who(): string; trip(): Trip; edits(): Edits; change(edit: (e: Edits) => void): void; undo(): void; canUndo(): boolean; close(): void }
 const WITHIN: [string, string][] = [['', 'Automatic'], ['5', '5 km'], ['15', '15 km'], ['30', '30 km, a city'], ['60', '60 km, a city and around it'], ['150', '150 km, a region']];
 
 /** Edits to a journey hang off the photos at its far end, so they last if the stops are cut up differently. */
@@ -40,7 +40,7 @@ export function drawRoute(dialog: HTMLDialogElement, host: RouteHost, listOnly =
   // Roads turn up a moment later. That must not disturb a form being filled in above.
   if (listOnly) { dialog.querySelector('.route')?.replaceWith(list); if (focus && !dialog.contains(document.activeElement)) document.getElementById(focus)?.focus({ preventScroll: true }); return; }
   dialog.replaceChildren(h('form', { onsubmit: (e: Event) => e.preventDefault() },
-    h('header', {}, h('h2', { id: 'route-title' }, 'Timeline'), h('button', { type: 'button', id: 'ro-undo', disabled: !host.canUndo(), onclick: () => { host.undo(); drawRoute(dialog, host); } }, 'Undo'), h('button', { type: 'button', id: 'ro-done', className: 'main', onclick: () => { setOpen(null); host.close(); } }, 'Done')),
+    h('header', {}, h('h2', { id: 'route-title' }, host.who() ? `Timeline: ${host.who()}` : 'Timeline'), h('button', { type: 'button', id: 'ro-undo', disabled: !host.canUndo(), onclick: () => { host.undo(); drawRoute(dialog, host); } }, 'Undo'), h('button', { type: 'button', id: 'ro-done', className: 'main', onclick: () => { setOpen(null); host.close(); } }, 'Done')),
     ...lifeSection(host.trip(), e, redo, () => drawRoute(dialog, host)),
     stops.length ? h('h3', {}, 'The journey') : null,
     host.trip().total > 0 && h('label', { htmlFor: 'ro-within' }, 'Treat everything this close as one stop', within),

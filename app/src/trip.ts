@@ -184,7 +184,7 @@ export function makeStop(all: Visit, edits: Edits, lap: number, cap = true): Sto
   const chosen = v.photos.filter(p => edits.pick[p.id] ?? defaults.has(p));
   const best = chosen.length >= 3 ? chosen.reduce((a, b) => (b.score > a.score ? b : a)) : null;
   const first = all.photos[0], last = all.photos.at(-1)!;
-  const rough = all.photos.reduce((m, p) => (slack[p.precision] < slack[m] ? p.precision : m), first?.precision);
+  const rough = all.photos.reduce((m, p) => (slack[p.say ?? p.precision] < slack[m] ? p.say ?? p.precision : m), first?.say ?? first?.precision);
   return {
     ...v,
     key: v.key ?? first.id, by: 'plane', guessed: true,
@@ -203,7 +203,7 @@ export function leaveOut(e: Edits, s: Stop) {
   for (const id of [s.key, ...s.photos.map(p => p.id).filter(id => e.joins?.[id])]) e.stops[id] = { ...e.stops[id], include: false };
 }
 
-export interface Trip { stops: Stop[]; quiet: Stop[]; total: number; autoTarget: number; maxTarget: number; from: number; to: number; title: string; homes: Home[] }
+export interface Trip { stops: Stop[]; quiet: Stop[]; total: number; autoTarget: number; maxTarget: number; from: number; to: number; title: string; homes: Home[]; reach?: number }
 
 export const included = (v: Visit, edits: Edits) => [edits.stops[v.key ?? '']?.include, ...v.photos.map(p => edits.stops[p.id]?.include)].find(x => x !== undefined);
 
@@ -214,14 +214,14 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   if (edits.script?.length) return tell(edits.script, photos, edits, lap);
   const placed = photos.filter(isPlaced);
   const ghosts = (edits.stays ?? []).flatMap(s => [[s.from, s.id], [s.to, s.id + ':end']].map(([t, id]) => ({
-    id, name: '', t, wall: t, precision: s.precision, timeSource: 'user', lat: s.lat, lon: s.lon, placeSource: 'user', placeName: s.label, modified: 0, aspect: 1, score: 0, hash: '', ghost: true,
+    id, name: '', t, wall: t, precision: s.precision, say: s.say, timeSource: 'user', lat: s.lat, lon: s.lon, placeSource: 'user', placeName: s.label, modified: 0, aspect: 1, score: 0, hash: '', ghost: true,
   }) as unknown as Placed));
   const walls = [...placed, ...ghosts].map(p => p.wall).sort((a, b) => a - b);
   const from = walls[0] ?? edits.born ?? Date.now(), to = walls.at(-1) ?? Date.now();
   const within = (p: Placed) => p.wall >= (edits.from ?? -Infinity) && p.wall <= (edits.to ?? Infinity);
   const inRange = placed.filter(within);
   const R = edits.reach ?? (inRange.length ? reach(inRange) : 1);
-  const homes = edits.homes ?? inferHomes(placed);
+  const homes = edits.homes ?? edits.base ?? inferHomes(placed);
   const isHome = (p: Placed) => { const h = homes[homeAt(homes, p.wall)]; return !!h && !h.none && km(h, p) <= HOME_KM; };
   const out = [...(homes.length ? inRange.filter(p => !isHome(p)) : inRange), ...ghosts.filter(within)];
   // With no trips to come back from, home is just the place the photos are.
@@ -229,6 +229,8 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   const atHome = based ? inRange.filter(isHome).sort((a, b) => a.t - b.t) : [];
   const returned = (a: Photo, b: Photo) => {
     if (!based || edits.stays?.some(s => s.from <= a.t! && s.to >= b.t!)) return false;
+    // Where only the year is known, the dates within it just keep places in order. A gap between them means nothing.
+    if (a.say === 'year' && b.say === 'year' && yearOf(a.wall!) === yearOf(b.wall!)) return false;
     // Moving house while away is still a move.
     if (edits.homes && homeAt(homes, a.wall!) !== homeAt(homes, b.wall!)) return true;
     let lo = 0, hi = atHome.length;
@@ -272,7 +274,7 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   return {
     stops, quiet: [...quiet.map(v => makeStop(v, edits, lap)), ...empty], total: inRange.length,
     autoTarget, maxTarget: pool.length, from, to,
-    title: edits.title || (edits.born !== undefined && stops.length ? `${yearOf(edits.born)} to ${yearOf(stops.at(-1)!.span![1])}` : autoTitle(stops)), homes: based || edits.homes ? homes : [],
+    title: edits.title || (edits.born !== undefined && stops.length ? `${yearOf(edits.born)} to ${yearOf(stops.at(-1)!.span![1])}` : autoTitle(stops)), homes: based || edits.homes ? homes : [], reach: R,
   };
 }
 

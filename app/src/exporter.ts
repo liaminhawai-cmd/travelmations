@@ -7,7 +7,7 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60))
 const mb = (n: number) => (n < 1 ? 'under 1 MB' : `about ${Math.round(n)} MB`);
 
 export function askExport(dialog: HTMLDialogElement, o: Look & { /** Keeps the name given here. */ named(name: string): void; me?: Cast }) {
-  const { seconds, runs: turns } = schedule(o), shown = shownCount(o.everyone), others = o.everyone.length > 1;
+  const { seconds, runs: turns } = schedule(o), shown = shownCount(turns.map(r => r.p)), others = o.everyone.length > 1;
   const stop = new AbortController();
   dialog.oncancel = () => stop.abort();
   const close = () => { stop.abort(); dialog.close(); };
