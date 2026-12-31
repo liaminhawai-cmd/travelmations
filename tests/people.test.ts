@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
+import type { Stop } from '../app/src/types';
 import { clockOf, dateAt, spread, timeAt, trackOf, whereAt } from '../app/src/crowd';
 import { TEMPLATE, findPlace, parseCsv, parseWhen, peopleFrom, placesIn, readSheet } from '../app/src/family';
 import { loadWorld } from '../app/src/geography';
@@ -108,6 +109,14 @@ describe('several people at once', () => {
     expect(both.photos.length).toBe(me.photos.length);
     expect(cast(both).stops.map(s => s.name)).toEqual(was.stops.map(s => s.name));
     expect(merge(back, me).life.title).toBe('New');
+  });
+  it('shows somebody newly born where they were born before they go anywhere', () => {
+    const at = (name: string, lat: number, lon: number, d: number) => ({ name, lat, lon, lived: true, span: [d, d] }) as unknown as Stop;
+    const y = (n: number) => Date.UTC(n, 0, 1), clock: [number, number][] = [[0, y(1980)], [20, y(2000)]];
+    const k = trackOf({ born: y(1990), stops: [at('A', -37.8, 147.6, y(1990)), at('B', -37.9, 144.6, y(1990) + 30 * 864e5)] }, clock)!, m = k.moves[0];
+    expect(m.t0 - k.from).toBeGreaterThanOrEqual(1.5);
+    expect(m.t1 - m.t0).toBeGreaterThanOrEqual(1.3 - 1e-9);
+    expect(whereAt(k, k.from + 1).a).toMatchObject({ lon: 147.6 });
   });
   it('puts together two separate write-ups of one person without losing either', () => {
     const typed = people()[0], own: Person = { life: { pick: {}, size: {}, stops: {}, me: { id: 'c', name: 'Joan', changed: Date.now() + 1 } }, photos: snaps() };

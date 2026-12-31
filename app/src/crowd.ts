@@ -31,6 +31,8 @@ export const timeAt = (c: Clock, date: number) => (!c.length || date > c.at(-1)!
 type At = { lat: number; lon: number };
 export interface Track { from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At; /** In the same vehicle as the one being followed. */ ride?: boolean }[] }
 const TRAVEL = 1.3, LEAST = 0.6;
+/** How long somebody newly born is seen where they were born before going anywhere, or they seem to fall out of the sky. */
+const SETTLE = 1.5;
 /** Two people arriving in one place from another within this long, went together. */
 const TOGETHER = 3 * DAY, near = (a: At, b: At) => km(a, b) < 25;
 
@@ -65,8 +67,8 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
     const at = at0;
     if (Math.abs(at.lat - s.lat) < 0.005 && Math.abs(at.lon - s.lon) < 0.005) continue;
     if (last && !last.ride && t1 < last.t1 + LEAST) { last.b = s; continue; }
-    const t0 = Math.max(last?.t1 ?? Math.max(0, from), t1 - TRAVEL);
-    moves.push({ t0, t1: Math.max(t1, t0 + (last ? LEAST : 0.3)), a: at, b: s });
+    const born = !last && from > 0, t0 = Math.max(last?.t1 ?? (born ? from + SETTLE : 0), t1 - TRAVEL);
+    moves.push({ t0, t1: Math.max(t1, t0 + (last ? LEAST : born ? TRAVEL : 0.3)), a: at, b: s });
   }
   return { from, to, start, moves };
 }
