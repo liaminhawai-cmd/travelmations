@@ -8,7 +8,7 @@ import { thin, type Area } from './areas';
 import { bound, countriesOf, findCountry, loadWorld, type Country, type Shape } from './geography';
 import { evenly, lineKm } from './network';
 import { MODES, drawHouse, drawVehicle, turns } from './transport';
-import { clockOf, spread, trackOf, whereAt, type Bubble, type Track } from './crowd';
+import { clockOf, spread, trackOf, along, whereAt, type Bubble, type Track } from './crowd';
 import { coloursOf, hue, initials } from './faces';
 import { blobOf, type Cast } from './people';
 import { EARTH_KM, angle, clamp } from './geo';
@@ -483,13 +483,14 @@ export class Player {
       if (!t) return;
       const w = whereAt(t, this.time);
       if (w.here <= 0) return;
-      const go = geoInterpolate([w.a.lon, w.a.lat], [w.b.lon, w.b.lat]), riding = w.ride && w.u < 1 && moving, u = easeCubicInOut(w.u), at = go(u), q = riding ? { ...moving, seen: true, z: 1 } : project(cam, at[1], at[0]);
+      const riding = w.ride && w.u < 1 && moving, u = easeCubicInOut(w.u), at = along(w.way, u), q = riding ? { ...moving, seen: true, z: 1 } : project(cam, at.lat, at.lon);
       // The way they came, fading once they are there.
       const trail = w.a === w.b || w.ride ? 0 : 1 - clamp(w.since / 0.9, 0, 1);
       if (trail > 0) {
         x.beginPath();
         let down = false, was = 0;
-        for (let j = 0; j <= 24; j++) { const g = go((u * j) / 24), v = project(cam, g[1], g[0]); if (!v.seen) { down = false; continue; } if (down && !(cam.flat && Math.abs(v.x - was) > cam.R)) x.lineTo(v.x, v.y); else x.moveTo(v.x, v.y); down = true; was = v.x; }
+        const n = 18 + 6 * w.way.length;
+        for (let j = 0; j <= n; j++) { const g = along(w.way, (u * j) / n), v = project(cam, g.lat, g.lon); if (!v.seen) { down = false; continue; } if (down && !(cam.flat && Math.abs(v.x - was) > cam.R)) x.lineTo(v.x, v.y); else x.moveTo(v.x, v.y); down = true; was = v.x; }
         x.globalAlpha = trail * w.here * 0.85; x.strokeStyle = this.dyes[i]; x.lineWidth = 2.5; x.lineCap = 'round'; x.stroke(); x.globalAlpha = 1;
       }
       if (!q.seen || q.z < 0.05 || q.x < -r || q.x > this.w + r || q.y < -r || q.y > this.h + r * 3) return;

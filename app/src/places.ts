@@ -8,6 +8,7 @@ const regions = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'code'
 export const countryName = (cc: string) => (cc ? regions.of(cc) ?? cc : '');
 
 export function setPlaces(raw: string) {
+  named.clear();
   places = raw.split('\n').map(row => {
     const [name, cc, lat, lon, pop, state, suburb] = row.split('|');
     return { name, cc, lat: +lat, lon: +lon, pop: +pop, key: fold(name), state: state || undefined, suburb: !!suburb };
@@ -47,7 +48,15 @@ export function search(query: string, cc = '', limit = 7, used: { lat: number; l
 
 /** A name a traveller would use: a well-known city beats the suburb a kilometre closer. */
 /** `within` is how wide the stop is: the wider, the more it is named for the big town rather than the suburb in the middle. */
+/** Asked for every stop each time anything changes, and it goes through every town there is. */
+const named = new Map<string, { name: string; country: string }>();
 export function nameFor(lat: number, lon: number, within = 0): { name: string; country: string } {
+  const key = `${lat},${lon},${within}`;
+  let was = named.get(key);
+  if (!was) { was = lookUp(lat, lon, within); if (places.length) { if (named.size > 5000) named.clear(); named.set(key, was); } }
+  return { ...was };
+}
+function lookUp(lat: number, lon: number, within: number): { name: string; country: string } {
   let best: Place | null = null, bestScore = 0, nearest: Place | null = null, nearestKm = Infinity;
   const latWindow = 4;
   for (const p of places) {

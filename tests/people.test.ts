@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Stop } from '../app/src/types';
-import { clockOf, dateAt, spread, timeAt, trackOf, whereAt } from '../app/src/crowd';
+import { along, clockOf, dateAt, spread, timeAt, trackOf, whereAt } from '../app/src/crowd';
 import { TEMPLATE, findPlace, parseCsv, parseWhen, peopleFrom, placesIn, readSheet } from '../app/src/family';
 import { loadWorld } from '../app/src/geography';
 import { setPlaces } from '../app/src/places';
@@ -251,5 +251,19 @@ describe('a colour each', () => {
     expect(got[1]).toBe(COLOURS[0]); expect(new Set(got).size).toBe(4);
     expect(new Set(coloursOf(Array.from({ length: 10 }, () => ({})))).size).toBe(10);
     expect(['#3d9bff', '#ff4b33', '#3ecf6b', '#ffd02e'].sort((a, b) => hue(a) - hue(b))).toEqual(['#ff4b33', '#ffd02e', '#3ecf6b', '#3d9bff']);
+  });
+});
+
+describe('a stretch of somebody else’s travels that goes by in a moment', () => {
+  it('is drawn through the places they really went, without the round trips', () => {
+    const DAYS = 864e5, stop = (name: string, lat: number, lon: number, t: number) => ({ key: name + t, name, lat, lon, span: [t, t], photos: [], shown: [] }) as unknown as Stop, t0 = Date.UTC(2004, 0, 1);
+    const home: [number, number] = [-37.8, 145], far: [number, number] = [34, -118];
+    const other = [stop('Far', ...far, t0), stop('Home', ...home, t0 + 100 * DAYS), stop('Side', -36.9, 174.8, t0 + 120 * DAYS), stop('Home', ...home, t0 + 130 * DAYS), stop('South', -34.9, 138.6, t0 + 140 * DAYS), stop('Middle', -23.7, 133.9, t0 + 150 * DAYS), stop('North', -12.5, 130.8, t0 + 160 * DAYS)];
+    // The one being followed sat at home through all of it.
+    const k = trackOf({ stops: other }, [[0, t0 - DAYS], [3, t0 + 90 * DAYS], [3.3, t0 + 161 * DAYS], [9, t0 + 300 * DAYS]])!, m = k.moves.at(-1)!;
+    expect(m.way.map(p => (p as Stop).name)).toEqual(['Far', 'Home', 'South', 'Middle', 'North']);
+    expect(along(m.way, 1).lat).toBeCloseTo(-12.5); expect(along(m.way, 0).lat).toBeCloseTo(34);
+    // No straight line from the first to the last: it goes by home.
+    expect(Math.min(...Array.from({ length: 101 }, (_, i) => along(m.way, i / 100)).map(p => Math.hypot(p.lat - home[0], p.lon - home[1])))).toBeLessThan(3);
   });
 });

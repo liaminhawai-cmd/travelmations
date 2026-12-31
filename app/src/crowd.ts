@@ -1,3 +1,4 @@
+import { geoInterpolate } from 'd3-geo';
 import { DAY } from './dates';
 import { clamp, km } from './geo';
 import type { Timeline } from './timeline';
@@ -29,18 +30,30 @@ export const dateAt = (c: Clock, t: number) => mix(c, t, 0);
 export const timeAt = (c: Clock, date: number) => (!c.length || date > c.at(-1)![1] ? Infinity : date < c[0][1] ? -Infinity : mix(c, date, 1));
 
 type At = { lat: number; lon: number };
-export interface Track { /** Which of the leader's moves they shared, by the stop each left from. */ aboard: number[]; from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At; /** In the same vehicle as the one being followed. */ ride?: boolean }[] }
+export interface Track { /** Which of the leader's moves they shared, by the stop each left from. */ aboard: number[]; from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At; /** Everywhere gone through, ends included. */ way: At[]; /** In the same vehicle as the one being followed. */ ride?: boolean }[] }
 const TRAVEL = 1.3, LEAST = 0.6;
 /** How long somebody newly born is seen where they were born before going anywhere, or they seem to fall out of the sky. */
 const SETTLE = 1.5;
 /** A trip there and back is shown even when it is over in a blink: this long at the far end, and home at most this late. */
-const PAUSE = 1, LATE = 5;
+const PAUSE = 1, LATE = 5, DAYTRIP = 100;
 /** Two people arriving in one place from another within this long, went together. */
 const TOGETHER = 3 * DAY, near = (a: At, b: At) => km(a, b) < 25;
 
+/** One more place on the way. Coming back to somewhere already passed drops the round trip, so what is left is short and every leg of it was really travelled. */
+function onto(way: At[], s: At): At[] { const i = way.findIndex(p => near(p, s)); return i < 0 ? [...way, s] : [...way.slice(0, Math.max(1, i)), s]; }
+/** A point part of the way along, by distance. */
+export function along(way: At[], u: number): At {
+  const far = way.slice(1).map((p, i) => km(way[i], p)), all = far.reduce((a, b) => a + b, 0);
+  let left = clamp(u, 0, 1) * all, i = 0;
+  while (i < far.length - 1 && left > far[i]) left -= far[i++];
+  if (!all || way.length < 2) return way.at(-1)!;
+  const [lon, lat] = geoInterpolate([way[i].lon, way[i].lat], [way[i + 1].lon, way[i + 1].lat])(clamp(left / (far[i] || 1), 0, 1));
+  return { lat, lon };
+}
+
 /**
  * Where somebody in the background is all through another person's run. Each move takes about a second however long
- * it really took, arriving on the right date. When years go by in a moment, only the last of a flurry is shown.
+ * it really took, arriving on the right date. When years go by in a moment, a flurry of moves becomes one, through the same places.
  */
 export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, clock: Clock, lead?: { stops: Stop[]; tl: Timeline }): Track | null {
   const stops = p.stops.filter(s => s.span);
@@ -61,10 +74,10 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
       if (t1 > to) break;
       aboard.push(l.from);
       // Still catching up on a short trip when the next one leaves: that one matters more.
-      while (moves.length > 1 && moves.at(-1)!.t0 >= t0) { const x = moves.pop()!; moves.at(-1)!.b = x.b; }
+      while (moves.length > 1 && moves.at(-1)!.t0 >= t0) { const x = moves.pop()!; const y = moves.at(-1)!; y.b = x.b; for (const p of x.way.slice(1)) y.way = onto(y.way, p); }
       const last = moves.at(-1);
       if (last && last.t1 > t0) { last.t1 = Math.max(last.t0 + 0.01, t0); }
-      moves.push({ t0, t1, a: at0, b: s, ride: true });
+      moves.push({ t0, t1, a: at0, b: s, way: [at0, s], ride: true });
       continue;
     }
     const t1 = timeAt(clock, latest);
@@ -74,21 +87,23 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
     if (Math.abs(at.lat - s.lat) < 0.005 && Math.abs(at.lon - s.lon) < 0.005) continue;
     if (last && !last.ride && t1 < last.t1 + LEAST) {
       const t0 = last.t1 + PAUSE;
-      if (near(last.a, s) && !near(last.b, s) && t0 + TRAVEL - t1 < LATE && t0 + TRAVEL < to) moves.push({ t0, t1: t0 + TRAVEL, a: at, b: s });
-      else last.b = s;
+      if (near(last.a, s) && km(last.b, s) > DAYTRIP && t0 + TRAVEL - t1 < LATE && t0 + TRAVEL < to) moves.push({ t0, t1: t0 + TRAVEL, a: at, b: s, way: [at, s] });
+      else { last.b = s; last.way = onto(last.way, s); }
       continue;
     }
     const born = !last && from > 0, t0 = Math.max(last?.t1 ?? (born ? from + SETTLE : 0), t1 - TRAVEL);
-    moves.push({ t0, t1: Math.max(t1, t0 + (last ? LEAST : born ? TRAVEL : 0.3)), a: at, b: s });
+    moves.push({ t0, t1: Math.max(t1, t0 + (last ? LEAST : born ? TRAVEL : 0.3)), a: at, b: s, way: [at, s] });
   }
+  // Longer over a longer way round, if nothing else was going on.
+  moves.forEach((m, i) => { if (i && !m.ride && m.way.length > 2) m.t0 = Math.max(moves[i - 1].t1, Math.min(m.t0, m.t1 - Math.min(3, TRAVEL + 0.2 * (m.way.length - 2)))); });
   return { aboard, from, to, start, moves };
 }
 /** Where they are, how far through a move, and how much they are here at all: they come and go gently. */
-export function whereAt(k: Track, t: number): { a: At; b: At; u: number; here: number; since: number; ride?: boolean } {
+export function whereAt(k: Track, t: number): { a: At; b: At; way: At[]; u: number; here: number; since: number; ride?: boolean } {
   const here = clamp((t - k.from) / 0.5, 0, 1) * clamp((k.to - t) / 1 + 1, 0, 1);
   let m: Track['moves'][0] | undefined;
   for (const x of k.moves) { if (x.t0 > t) break; m = x; }
-  return m ? { a: m.a, b: m.b, u: clamp((t - m.t0) / Math.max(0.01, m.t1 - m.t0), 0, 1), here, since: t - m.t1, ride: m.ride } : { a: k.start, b: k.start, u: 1, here, since: Infinity };
+  return m ? { a: m.a, b: m.b, way: m.way, u: clamp((t - m.t0) / Math.max(0.01, m.t1 - m.t0), 0, 1), here, since: t - m.t1, ride: m.ride } : { a: k.start, b: k.start, way: [k.start], u: 1, here, since: Infinity };
 }
 
 export interface Bubble { x: number; y: number; r: number; /** Stays where it is. */ fixed?: boolean }
