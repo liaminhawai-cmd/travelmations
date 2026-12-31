@@ -139,7 +139,7 @@ function rebuild() {
   turns = watch === 'one' && it.stops.length ? [it] : runs(all);
   const i = turns.indexOf(it), many = all.filter(p => p.stops.length).length > 1;
   // Someone in the background can still be looked at on their own. Nobody comes after them.
-  player.next = !clan && i >= 0 && turns.length > 1;
+  player.next = !!clan || (i >= 0 && many);
   // The list in the timeline has its own copies of the stops where a life has ended.
   const jobs = [...new Set([it.stops, trip.stops, ...(clan ? all.map(p => p.stops) : [])])].map(plot).filter(j => j !== null);
   routing = jobs.length ? Promise.all(jobs).then(() => {}) : null;
@@ -718,7 +718,8 @@ function setWatch(w: Watch) {
   const t = timeAt(clockOf(onStage(), player.tl), date);
   player.seek(Number.isFinite(t) ? t : 0);
   if (playing) player.play();
-  if (w === 'turns' && turns.length < 2) toast(`Only ${turns[0]?.name || 'one person'} is down for a turn. Tick more under People.`);
+  // That takes at least two of them, so straight to where they are ticked.
+  if (w === 'turns' && turns.length < 2 && !($('kin') as HTMLDialogElement).open) { kin(); toast(`Only ${turns[0]?.name || 'one person'} has a turn so far. Tick who else gets one.`); }
 }
 $('watch').onchange = () => { const s = $('watch') as HTMLSelectElement; setWatch(s.value as Watch); s.blur(); };
 let resumeAfterKin = false;
@@ -750,6 +751,15 @@ function showKin() {
 }
 /** Nobody yet: what is on screen before anything has been added. */
 const blank = () => !photos.length && !hasLife(edits) && !edits.me.name;
+/** Anything at all, chosen or dropped, at any point. Each kind goes where it belongs, people before the photos that may be theirs. */
+async function take(got: Found[]) {
+  const kin = got.filter(f => KIN.test(f.path)), tunes = got.filter(f => AUDIO.test(f.path)), rest = got.filter(f => !KIN.test(f.path) && !AUDIO.test(f.path));
+  if (busy && (kin.length || rest.length)) return toast('Still reading the last lot. Try again in a moment.');
+  for (const id of ['fix', 'route', 'kin']) ($(id) as HTMLDialogElement).close();
+  if (kin.length) await gather(kin.map(f => f.file));
+  if (rest.length || !got.length) { ($('kin') as HTMLDialogElement).close(); await add(rest); }
+  if (tunes.length) await addSongs(tunes.map(f => f.file));
+}
 /** Journeys from other people's exported pages, and family sheets. Adding a newer copy takes the place of the old one. */
 async function gather(given: File[]) {
   if (busy) return toast('Still reading the last lot. Try again in a moment.');
@@ -856,9 +866,9 @@ async function fromSheet(f: File, notes: string[]): Promise<Person[]> {
 // ---------- buttons, drops, keys ----------
 $('songs').onchange = () => { const i = $('songs') as HTMLInputElement, f = [...i.files!]; i.value = ''; if (f.length) addSongs(f); };
 const files = $('files') as HTMLInputElement, folder = $('folder') as HTMLInputElement;
-for (const input of [files, folder]) input.addEventListener('change', () => { const f = fromInput(input.files!); input.value = ''; if (f.length) add(f); });
+for (const input of [files, folder]) input.addEventListener('change', () => { const f = fromInput(input.files!); input.value = ''; if (f.length) take(f); });
 const bring = $('bring') as HTMLInputElement;
-bring.onchange = () => { const f = [...bring.files!]; bring.value = ''; if (f.length) gather(f); };
+bring.onchange = () => { const f = fromInput(bring.files!); bring.value = ''; if (f.length) take(f); };
 $('kinfolk').onclick = () => kin();
 $('gather').onclick = async () => { if (await saved() && !something()) await resume(); kin(); };
 if (!('webkitdirectory' in folder)) $('pick-folder').hidden = true;
@@ -879,10 +889,10 @@ $('export').onclick = async () => { player.pause(); music(false); feel(false); a
   askExport($('out') as HTMLDialogElement, { everyone: all, watch: edits.watch, who: ME(), me: now(), named: name => change(e => { e.me!.name = name || undefined; }), speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
 let going = false;
 $('way').onclick = () => { going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
-function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { people: () => crowd.filter((p, i) => i !== slot || !blank()), on: ME, colour: p => COLOURS[crowd.indexOf(p) % COLOURS.length], follow, who: () => (people.length ? edits.me.name || 'Somebody new' : ''), trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (!stopsNow().length) { swap(turns[0].id); rebuild(); } if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
+function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { bring: () => files.click(), people: () => crowd.filter((p, i) => i !== slot || !blank()), on: ME, colour: p => COLOURS[crowd.indexOf(p) % COLOURS.length], follow, who: () => (people.length ? edits.me.name || 'Somebody new' : ''), trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (!stopsNow().length) { swap(turns[0].id); rebuild(); } if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
 $('simple').onclick = () => {
   change(e => { e.plain = !e.plain || undefined; });
-  if (!edits.plain && !player.satellite()) setTimeout(() => { if (!edits.plain && !player.satellite()) toast('The satellite map is not loading, so this is the simple one. Check the connection, or close some other tabs.', 9000); }, 5000);
+  if (!edits.plain && !player.satellite()) setTimeout(() => { if (!edits.plain && !player.satellite()) toast('The satellite pictures are not coming through, so this is the simple map. Check the connection.', 9000); }, 5000);
 };
 $('unfold').onclick = () => { change(e => { e.unfold = !e.unfold || undefined; }); toast(edits.unfold ? 'The globe opens out flat after every ten years, and at the end.' : 'The globe stays round.', 4000); };
 $('tunes').onclick = () => music(!!$('music').hidden);
@@ -892,7 +902,7 @@ const carries = (e: DragEvent) => e.dataTransfer?.types.includes('Files');
 addEventListener('dragenter', e => { if (carries(e)) { depth++; $('over').hidden = false; } });
 addEventListener('dragleave', e => { if (carries(e) && --depth <= 0) { depth = 0; $('over').hidden = true; } });
 addEventListener('dragover', e => { if (carries(e)) e.preventDefault(); });
-addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); ($('route') as HTMLDialogElement).close(); ($('kin') as HTMLDialogElement).close(); const got = await fromDrop(e.dataTransfer!), tunes = got.filter(f => AUDIO.test(f.path)); if (tunes.length && tunes.length === got.length) addSongs(tunes.map(f => f.file)); else if (got.length && got.every(f => KIN.test(f.path))) gather(got.map(f => f.file)); else add(got); });
+addEventListener('drop', async e => { if (!carries(e)) return; e.preventDefault(); depth = 0; $('over').hidden = true; ($('fix') as HTMLDialogElement).close(); ($('route') as HTMLDialogElement).close(); ($('kin') as HTMLDialogElement).close(); take(await fromDrop(e.dataTransfer!)); });
 
 $('mark').onclick = () => askName($('open') as HTMLDialogElement, '', unlocked);
 let typed = '';

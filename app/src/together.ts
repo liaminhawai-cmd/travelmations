@@ -6,9 +6,9 @@ import type { Stop } from './types';
 /** What the camera does: stays on one person, gives each of them a turn, or goes wherever anybody goes. */
 export type Watch = 'one' | 'turns' | 'all';
 export const WATCH: Record<Watch, [label: string, about: string]> = {
-  one: ['Stay on one person', 'One person’s story, over and over. Pick whose with the faces beside Play.'],
-  turns: ['Take turns', 'One person’s whole story, then the next, oldest first, round and round. Tick who gets a turn. The rest stay in the background.'],
-  all: ['Follow everyone', 'One story of the whole family from start to finish. The camera goes wherever anybody goes.'],
+  one: ['Loop one person', 'One main character, over and over, with everyone else in the background. Pick whose with the faces beside Play.'],
+  turns: ['Loop through several', 'One main character’s whole story, then the next, oldest first, round and round. Tick who gets a turn below. The rest stay in the background.'],
+  all: ['Jump between everyone', 'One story of the whole family from start to finish. The camera jumps to whoever is on the move.'],
 };
 
 const near = (a: Stop, b: Stop) => km(a, b) < 25, SAME = 3 * DAY;

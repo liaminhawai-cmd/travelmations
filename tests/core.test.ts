@@ -165,3 +165,22 @@ describe('export and screensaver', () => {
     expect(ids(e, 1)).toEqual(ids(e, 0));
   });
 });
+
+describe('the satellite globe without a graphics card', () => {
+  it('puts each place where the map does', async () => {
+    const { paint } = await import('../app/src/softearth');
+    // A world split into red west and green east, darker in the south.
+    const w = 360, h = 180, data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) { const east = i % w >= w / 2, v = i < (w * h) / 2 ? 200 : 60; data[i * 4] = east ? 0 : v; data[i * 4 + 1] = east ? v : 0; data[i * 4 + 3] = 255; }
+    const out = { data: new Uint8ClampedArray(100 * 100 * 4), width: 100, height: 100 }, at = (x: number, y: number) => [...out.data.slice((y * 100 + x) * 4, (y * 100 + x) * 4 + 3)];
+    paint(out, { data, w, h }, [], { lat: 0, lon: 0, R: 45, cx: 50, cy: 50 });
+    const [nw, ne, sw] = [at(40, 40), at(60, 40), at(40, 60)];
+    expect(nw[0]).toBeGreaterThan(nw[1] * 2); expect(ne[1]).toBeGreaterThan(ne[0] * 2); expect(nw[0]).toBeGreaterThan(sw[0] * 1.5);
+    paint(out, { data, w, h }, [], { lat: 0, lon: 90, R: 45, cx: 50, cy: 50 });
+    expect(at(30, 40)[1]).toBeGreaterThan(at(30, 40)[0] * 2);
+    // Sharper ground goes on top, in the right square and nowhere else.
+    const blue = { data: new Uint8ClampedArray(16).map((_, i) => (i % 4 >= 2 ? 255 : 0)), w: 2, h: 2 };
+    paint(out, { data, w, h }, [{ pix: blue, box: [0.45, 0.45, 0.1], mix: 1 }], { lat: 0, lon: 0, R: 45, cx: 50, cy: 50 });
+    expect(at(50, 50)[2]).toBeGreaterThan(200); expect(at(20, 50)[2]).toBeLessThan(80);
+  });
+});

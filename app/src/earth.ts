@@ -1,6 +1,8 @@
 // The satellite globe: one shader that turns each pixel back into a latitude and longitude.
 // NASA Blue Marble throughout: a 4096-wide map for the whole sphere, plus a sharper patch around each stop.
 
+import { SoftEarth, pixels, type Near, type Pixels } from './softearth';
+
 export interface Camera { lat: number; lon: number; /** Globe radius and centre, CSS px. */ R: number; cx: number; cy: number; /** 0 a globe, 1 a flat map, or on the way between. */ flat?: number }
 
 const TILES = 16, TILE = 1024, SPAN = 3;
@@ -71,10 +73,13 @@ void main(){
   o=vec4(col,1.);
 }`;
 
-interface Patch { tex: WebGLTexture; x: number; y: number; ready: number }
+interface Patch { tex: WebGLTexture | null; pix?: Pixels; x: number; y: number; ready: number }
 
 export class Earth {
   private gl: WebGL2RenderingContext | null = null;
+  /** Doing it without the graphics card. */
+  soft = false;
+  private hand: SoftEarth | null = null;
   private over = false; private tries = 0; private timer = 0;
   /** Older graphics may manage the globe but not laying it out flat. */
   canFlat = true;
@@ -92,19 +97,24 @@ export class Earth {
 
   /** Graphics cards drop their work when they run short or the device sleeps. Starts afresh, a few times over. */
   private revive() {
-    const wait = [300, 1500, 5000, 15000][this.tries++];
-    if (this.over || wait === undefined) return;
+    if (this.over) return;
+    // A couple of goes at the graphics card is plenty. After that it is done without.
+    if (++this.tries > 2 && !this.soft) this.soft = true;
+    const wait = [0, 300, 1000, 300, 1500, 5000, 15000][this.tries];
+    if (wait === undefined) return;
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => { this.canvas = document.createElement('canvas'); this.start(); }, wait);
   }
   /** Has another go now, if it is not running. */
-  again() { if (!this.ok && !this.over) { this.tries = 0; this.revive(); } }
+  again() { if (!this.ok && !this.over) { this.tries = this.soft ? 2 : 0; this.revive(); } }
 
   private start() {
     const canvas = this.canvas;
     this.patches.clear(); this.world = null; this.ok = false;
-    const gl = (this.gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' }));
-    if (!gl) { this.revive(); return; }
+    if (this.soft) { this.byHand(canvas); return; }
+    // The fast card on a computer with two is not always there to be had.
+    const gl = (this.gl = canvas.getContext('webgl2', { alpha: false, antialias: false, ...(this.tries ? {} : { powerPreference: 'high-performance' as const }) }));
+    if (!gl) { this.soft = true; this.start(); return; }
     const prog = gl.createProgram()!;
     for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]] as const) {
       const build = (code: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, code); gl.compileShader(s); if (gl.getShaderParameter(s, gl.COMPILE_STATUS)) return s; console.warn(gl.getShaderInfoLog(s)); return null; };
@@ -113,7 +123,9 @@ export class Earth {
       if (!s) { this.revive(); return; }
       gl.attachShader(prog, s);
     }
-    gl.linkProgram(prog); gl.useProgram(prog);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(prog)); this.revive(); return; }
+    gl.useProgram(prog);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     const loc = gl.getAttribLocation(prog, 'p');
@@ -126,6 +138,15 @@ export class Earth {
       this.world = this.texture(b); b.close(); this.ok = true; this.changed();
       // Running well for a while earns a fresh set of tries.
       setTimeout(() => { if (this.ok && canvas === this.canvas) this.tries = 0; }, 20000);
+    });
+  }
+
+  private byHand(canvas: HTMLCanvasElement) {
+    this.gl = null; this.canFlat = false;
+    this.fetchImage('world').then(b => {
+      if (canvas !== this.canvas) { b?.close(); return; }
+      if (!b) { this.revive(); return; }
+      this.hand = new SoftEarth(canvas, pixels(b, b.width, b.height)); b.close(); this.ok = true; this.changed();
     });
   }
 
@@ -145,20 +166,20 @@ export class Earth {
   prepare(lat: number, lon: number): string {
     const [x, y] = corner(lat, lon);
     const key = `${x},${y}`;
-    if (this.gl && !this.patches.has(key)) {
-      const p: Patch = { tex: null!, x, y, ready: 0 };
+    if ((this.gl || this.soft) && !this.patches.has(key)) {
+      const p: Patch = { tex: null, x, y, ready: 0 };
       this.patches.set(key, p);
       this.track(this.build(p, key).catch(() => { setTimeout(() => { if (this.patches.get(key) === p) this.patches.delete(key); }, 4000); }));
       while (this.patches.size > 4) {
         const [old, q] = this.patches.entries().next().value!;
-        if (q.tex) this.gl.deleteTexture(q.tex);
+        if (q.tex) this.gl?.deleteTexture(q.tex);
         this.patches.delete(old);
       }
     }
     return key;
   }
   private async build(p: Patch, key: string) {
-    const size = Math.min(SPAN * (this.fade && matchMedia('(max-width: 820px)').matches ? 683 : TILE), this.gl!.getParameter(this.gl!.MAX_TEXTURE_SIZE)), step = size / SPAN;
+    const size = this.soft ? SPAN * 512 : Math.min(SPAN * (this.fade && matchMedia('(max-width: 820px)').matches ? 683 : TILE), this.gl!.getParameter(this.gl!.MAX_TEXTURE_SIZE)), step = size / SPAN;
     const c = document.createElement('canvas');
     c.width = c.height = size;
     const x = c.getContext('2d')!;
@@ -174,7 +195,7 @@ export class Earth {
     while (this.tiles.size > 18) { const [k, b] = this.tiles.entries().next().value!; b.then(b => setTimeout(() => b?.close(), 4000)); this.tiles.delete(k); }
     // Moved on before it was ready. Handing it to the graphics card now would leave it there for good.
     if (this.patches.get(key) !== p) return;
-    p.tex = this.texture(c);
+    if (this.soft) p.pix = pixels(c, size, size); else p.tex = this.texture(c);
     p.ready = performance.now();
     this.changed();
   }
@@ -184,6 +205,17 @@ export class Earth {
   /** True while a patch is still fading in, so the caller keeps drawing. */
   render(cam: Camera, w: number, h: number, dpr: number, near: string[]): boolean {
     const gl = this.gl;
+    if (this.hand && this.ok) {
+      let fading = false;
+      const now = performance.now(), on = near.flatMap((k): Near[] => {
+        const p = this.patches.get(k);
+        if (!p?.pix) return [];
+        const mix = this.fade ? Math.min(1, (now - p.ready) / 500) : 1;
+        if (mix < 1) fading = true;
+        return [{ pix: p.pix, box: [(((p.x % TILES) + TILES) % TILES) / TILES, p.y / TILES, SPAN / TILES], mix }];
+      });
+      return this.hand.render(cam, w, h, dpr, on, !this.fade) || fading;
+    }
     if (!gl || !this.ok) return false;
     if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) { this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr); }
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);

@@ -10,7 +10,7 @@ import { MODES, vehicleIcon } from './transport';
 import { leaveOut, type Trip } from './trip';
 import type { Edits, Mode, Stop } from './types';
 
-export interface RouteHost { /** Whose it is, if there is more than one person. */ who(): string; people(): Cast[]; on(): string; colour(p: Cast): string; follow(id: string): void; trip(): Trip; edits(): Edits; change(edit: (e: Edits) => void): void; undo(): void; canUndo(): boolean; close(): void }
+export interface RouteHost { /** Whose it is, if there is more than one person. */ who(): string; people(): Cast[]; on(): string; colour(p: Cast): string; follow(id: string): void; bring(): void; trip(): Trip; edits(): Edits; change(edit: (e: Edits) => void): void; undo(): void; canUndo(): boolean; close(): void }
 const WITHIN: [string, string][] = [['', 'Automatic'], ['5', '5 km'], ['15', '15 km'], ['30', '30 km, a city'], ['60', '60 km, a city and around it'], ['150', '150 km, a region']];
 
 /** Edits to a journey hang off the photos at its far end, so they last if the stops are cut up differently. */
@@ -60,7 +60,7 @@ export function drawRoute(dialog: HTMLDialogElement, host: RouteHost, listOnly =
     everyone.map((p, i) => h('button', { id: `ro-who${i}`, 'aria-pressed': String(!side && p.id === host.on()), onclick: () => turnTo(p.id) }, faceEl(p, host.colour(p), 32), p.name || 'No name yet')));
   dialog.classList.toggle('broad', side);
   dialog.replaceChildren(h('form', { onsubmit: (e: Event) => e.preventDefault() },
-    h('header', {}, h('h2', { id: 'route-title' }, side ? 'Timeline: everyone' : host.who() ? `Timeline: ${host.who()}` : 'Timeline'), h('button', { type: 'button', id: 'ro-undo', disabled: !host.canUndo(), onclick: () => { host.undo(); drawRoute(dialog, host); } }, 'Undo'), h('button', { type: 'button', id: 'ro-done', className: 'main', onclick: () => { setOpen(null); here = undefined; host.close(); } }, 'Done')),
+    h('header', {}, h('h2', { id: 'route-title' }, side ? 'Timeline: everyone' : host.who() ? `Timeline: ${host.who()}` : 'Timeline'), h('button', { type: 'button', id: 'ro-import', title: 'Family files, spreadsheets, photos or songs', onclick: host.bring }, 'Import'), h('button', { type: 'button', id: 'ro-undo', disabled: !host.canUndo(), onclick: () => { host.undo(); drawRoute(dialog, host); } }, 'Undo'), h('button', { type: 'button', id: 'ro-done', className: 'main', onclick: () => { setOpen(null); here = undefined; host.close(); } }, 'Done')),
     whose, ...(side ? [columns(everyone, host.colour, turnTo)] : [
     ...lifeSection(host.trip(), e, redo, () => drawRoute(dialog, host)),
     stops.length ? h('h3', {}, 'The journey') : null,

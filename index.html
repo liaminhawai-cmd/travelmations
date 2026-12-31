@@ -7,7 +7,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="Drop in a folder of travel photos and watch the trip fly past on a globe.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-28 -28 56 56'%3E%3Ccircle r='28' fill='%23d8321b'/%3E%3Cpath transform='rotate(45) scale(.85)' fill='%23fff' d='M0-24c2.6 0 3.6 4 3.6 9v8L24 6v5L3.6 5.500 2.900 15l6 4.500V23L0 20.500-9 23v-3.500l6-4.500L-3.600 5.500-24 11V6L-3.600-7v-8c0-5 1-9 3.600-9z'/%3E%3C/svg%3E">
-  <script type="module" crossorigin src="./assets/index-Bd3dpwCw.js"></script>
+  <script type="module" crossorigin src="./assets/index-DX017NiD.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-lPdqtjzR.css">
 </head>
 <body data-view="home">
@@ -30,7 +30,7 @@
   </section>
 
   <section id="work" role="status" hidden><p id="work-text"></p><progress id="work-bar" max="1" value="0"></progress></section>
-  <div id="over" hidden><p>DROP TO ADD THESE PHOTOS</p></div>
+  <div id="over" hidden><p>DROP TO IMPORT</p></div>
 
   <section id="tune" class="float" aria-label="Feel" hidden></section>
   <section id="music" class="float" aria-label="Music" hidden></section>
@@ -43,7 +43,7 @@
       <button id="play" class="main"></button>
       <span id="now"></span>
       <button id="missing" class="warn" hidden></button>
-      <button id="add">Add photos</button>
+      <button id="add" title="Family files, spreadsheets, photos or songs">Import</button>
       <button id="feel" aria-expanded="false" aria-controls="tune">Feel</button>
       <button id="simple" aria-pressed="false" title="Plain colours for countries and states instead of satellite ground">Simple map</button>
       <button id="unfold" aria-pressed="false" title="Lay the globe out flat after every ten years, and at the end">Unfold</button>
@@ -65,7 +65,7 @@
 <dialog id="route" aria-labelledby="route-title"></dialog>
 <dialog id="out" aria-labelledby="out-title"></dialog>
 <div id="toast" role="status" hidden></div>
-<input type="file" id="files" multiple hidden accept="image/*,.heic,.heif,.json">
+<input type="file" id="files" multiple hidden accept="image/*,.heic,.heif,.json,.html,.htm,.csv,text/html,text/csv,audio/*,.mp3,.m4a,.wav,.flac,.ogg">
 <input type="file" id="bring" multiple hidden accept=".html,.htm,.csv,text/html,text/csv">
 <input type="file" id="songs" multiple hidden accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg">
 <input type="file" id="folder" multiple hidden webkitdirectory>
