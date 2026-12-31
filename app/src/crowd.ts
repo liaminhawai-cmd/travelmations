@@ -33,6 +33,8 @@ export interface Track { from: number; to: number; start: At; moves: { t0: numbe
 const TRAVEL = 1.3, LEAST = 0.6;
 /** How long somebody newly born is seen where they were born before going anywhere, or they seem to fall out of the sky. */
 const SETTLE = 1.5;
+/** A trip there and back is shown even when it is over in a blink: this long at the far end, and home at most this late. */
+const PAUSE = 1, LATE = 5;
 /** Two people arriving in one place from another within this long, went together. */
 const TOGETHER = 3 * DAY, near = (a: At, b: At) => km(a, b) < 25;
 
@@ -57,6 +59,9 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
       const l = legs[mate], t0 = l.t0, t1 = l.t0 + l.dur;
       rode = mate + 1;
       if (t1 > to) break;
+      // Still catching up on a short trip when the next one leaves: that one matters more.
+      while (moves.length > 1 && moves.at(-1)!.t0 >= t0) { const x = moves.pop()!; moves.at(-1)!.b = x.b; }
+      const last = moves.at(-1);
       if (last && last.t1 > t0) { last.t1 = Math.max(last.t0 + 0.01, t0); }
       moves.push({ t0, t1, a: at0, b: s, ride: true });
       continue;
@@ -66,7 +71,12 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
     if (t1 <= Math.max(0, from)) { start = s; continue; }
     const at = at0;
     if (Math.abs(at.lat - s.lat) < 0.005 && Math.abs(at.lon - s.lon) < 0.005) continue;
-    if (last && !last.ride && t1 < last.t1 + LEAST) { last.b = s; continue; }
+    if (last && !last.ride && t1 < last.t1 + LEAST) {
+      const t0 = last.t1 + PAUSE;
+      if (near(last.a, s) && !near(last.b, s) && t0 + TRAVEL - t1 < LATE && t0 + TRAVEL < to) moves.push({ t0, t1: t0 + TRAVEL, a: at, b: s });
+      else last.b = s;
+      continue;
+    }
     const born = !last && from > 0, t0 = Math.max(last?.t1 ?? (born ? from + SETTLE : 0), t1 - TRAVEL);
     moves.push({ t0, t1: Math.max(t1, t0 + (last ? LEAST : born ? TRAVEL : 0.3)), a: at, b: s });
   }

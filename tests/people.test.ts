@@ -118,6 +118,14 @@ describe('several people at once', () => {
     expect(m.t1 - m.t0).toBeGreaterThanOrEqual(1.3 - 1e-9);
     expect(whereAt(k, k.from + 1).a).toMatchObject({ lon: 147.6 });
   });
+  it('shows a short trip there and back even when it is over in a blink', () => {
+    const y = (n: number) => Date.UTC(n, 0, 1), day = 864e5, clock: [number, number][] = [[0, y(1980)], [20, y(2000)]];
+    const at = (name: string, lat: number, lon: number, d: number) => ({ name, lat, lon, lived: name === 'Home', span: [d, d] }) as unknown as Stop;
+    const home = [-37.8, 144.9] as const, away = [21.3, -157.9] as const;
+    const k = trackOf({ stops: [at('Home', ...home, y(1980)), at('Away', ...away, y(1990)), at('Home', ...home, y(1990) + 12 * day), at('Next', -33.9, 151.2, y(1997))] }, clock)!;
+    expect(k.moves.map(m => (m.b as Stop).name)).toEqual(['Away', 'Home', 'Next']);
+    k.moves.reduce((end, m) => { expect(m.t0).toBeGreaterThanOrEqual(end - 1e-9); expect(m.t1).toBeGreaterThan(m.t0); return m.t1; }, 0);
+  });
   it('puts together two separate write-ups of one person without losing either', () => {
     const typed = people()[0], own: Person = { life: { pick: {}, size: {}, stops: {}, me: { id: 'c', name: 'Joan', changed: Date.now() + 1 } }, photos: snaps() };
     for (const both of [combine(typed, own), combine(own, typed)]) {
