@@ -133,12 +133,12 @@ export function askPlaces(dialog: HTMLDialogElement, list: { text: string; guess
 }
 
 /** Whose photos these are. Resolves with an id, an empty string for somebody new, or null if it was called off. */
-export function askWho(dialog: HTMLDialogElement, all: Cast[], on: string): Promise<string | null> {
+export function askWho(dialog: HTMLDialogElement, all: Cast[], on: string, title = 'Whose photos are these?', other = 'Somebody new', note = ''): Promise<string | null> {
   return new Promise(ok => {
     const done = (x: string | null) => { dialog.close(); ok(x); }, sorted = [...all].sort((a, b) => +(b.id === on) - +(a.id === on));
-    dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'fix-title' }, 'Whose photos are these?'),
+    dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'fix-title' }, title), note && h('p', { className: 'note' }, note),
       h('div', { className: 'whose' }, sorted.map(p => h('button', { type: 'button', onclick: () => done(p.id) }, faceEl(p, COLOURS[all.indexOf(p) % COLOURS.length], 56), p.name || 'No name yet'))),
-      h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: () => done(null) }, 'Cancel'), h('button', { type: 'button', onclick: () => done('') }, 'Somebody new'))));
+      h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: () => done(null) }, 'Cancel'), h('button', { type: 'button', onclick: () => done('') }, other))));
     dialog.oncancel = e => { e.preventDefault(); done(null); };
     dialog.showModal();
   });

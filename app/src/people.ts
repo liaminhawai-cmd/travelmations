@@ -206,7 +206,7 @@ export function combine(old: Person, got: Person): Person {
   const first = <K extends keyof Edits>(k: K) => top[k] ?? under[k], have = [...(top.stays ?? [])];
   for (const s of under.stays ?? []) if (!have.some(o => o.id === s.id || (km(o, s) < 25 && o.from <= s.to + 31 * DAY && s.from <= o.to + 31 * DAY))) have.push(s);
   const table = <T>(k: 'pick' | 'size' | 'stops' | 'legs' | 'joins') => ({ ...under[k], ...top[k], ...both.life[k] }) as Record<string, T>;
-  const life: Person['life'] = { ...both.life, pick: table('pick'), size: table('size'), stops: table('stops'), legs: table('legs'), joins: table('joins'), title: first('title'), script: first('script'), homes: top.homes?.length ? top.homes : under.homes ?? top.homes, stays: have.length ? have : undefined, born: first('born'), bornAs: first('bornAs'), me: { ...both.life.me, lead: a.me.lead !== false || b.me.lead !== false, changed: Date.now() } };
+  const life: Person['life'] = { ...both.life, pick: table('pick'), size: table('size'), stops: table('stops'), legs: table('legs'), joins: table('joins'), title: first('title'), script: b.script ?? a.script, homes: top.homes?.length ? top.homes : under.homes ?? top.homes, stays: have.length ? have : undefined, born: first('born'), bornAs: first('bornAs'), me: { ...both.life.me, lead: a.me.lead !== false || b.me.lead !== false, changed: Date.now() } };
   return { ...both, life: JSON.parse(JSON.stringify(life)) };
 }
 /** Who in the list this is: the same one, or somebody by the same name who may be. */

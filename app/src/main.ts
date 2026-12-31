@@ -318,6 +318,12 @@ async function life() {
   view('play'); rebuild(); going = true; showRoute();
 }
 /** A journey kept under a password. It brings its own settings, and any photos already here go into it. */
+/** Puts the photos on screen under the id of whoever is on screen. The old copies go only once the new ones are safely in. */
+function label() {
+  const old = photos.filter(p => p.who && p.who !== ME()).map(p => ({ ...p }));
+  for (const p of photos) p.who = ME();
+  if (!isSample) store.savePhotos(photos).then(() => { if (old.length && !store.storageFailed) store.removePhotos(old); });
+}
 async function unlocked(journey: Partial<Life>) {
   view('work'); progress('Opening the journey', 0.5);
   await Promise.all([loadPlaces(), loadWorld()]);
@@ -327,11 +333,15 @@ async function unlocked(journey: Partial<Life>) {
   if (has) { swap(id); view('play'); rebuild(); begin(); return; }
   // Somebody else is here already, so this goes in beside them.
   if (edits.me.name) { const p: Person = { life: { ...fresh(journey.me), ...lifeOf(journey as Life) }, photos: [] }; people = [...people, p]; const undo = snapshot(); undos.push(() => { undo(); people = people.filter(o => o.life.me.id !== p.life.me.id); save(); }); swap(p.life.me.id); view('play'); rebuild(); begin(); return; }
-  const before = JSON.stringify(edits);
+  const before = JSON.stringify(edits), first = journey.script?.[0];
+  // Opened here before journeys had names on them. Everything done to it since stays, it only learns whose it is.
+  if (first && edits.script?.[0]?.id === first.id && edits.script[0].name === first.name) {
+    edits = { ...edits, script: journey.script, me: { ...edits.me, ...journey.me } };
+    label(); remember(() => { edits = JSON.parse(before); }); save(); view('play'); rebuild(); begin(); return;
+  }
   // What was typed in about someone else's places makes no sense here. What was done to photos still does.
   edits = { ...fresh(), pick: edits.pick, size: edits.size, sync: edits.sync, volume: edits.volume, playout: edits.playout, ...journey, me: { ...edits.me, ...journey.me } };
-  for (const p of photos) p.who = ME();
-  if (!isSample) store.savePhotos(photos);
+  label();
   remember(() => { edits = JSON.parse(before); });
   save(); view('play'); rebuild(); begin();
   toast(photos.length ? 'Your photos are in place.' : 'Now add photos. Each one opens at the place it was taken.', 9000);
@@ -733,10 +743,15 @@ async function gather(given: File[]) {
       const undo = snapshot(), added: string[] = [], newer: string[] = [], same: string[] = [], called = (p: Person) => p.life.me.name || 'someone without a name';
       let all = blank() ? [...people] : list();
       const on = blank() ? '' : ME();
-      let at = on;
+      let at = on, mine: string | null = null;
+      // A journey with no name on it could be anybody's in the file.
+      if (on && !edits.me.name && !got.some(p => p.life.me.id === on)) {
+        const start = edits.script?.[0], twin = start && got.find(p => p.life.script?.[0]?.id === start.id && p.life.script[0].name === start.name);
+        mine = twin ? twin.life.me.id : await askWho($('fix') as HTMLDialogElement, got.map(cast), '', 'Is one of these you?', 'None of them', 'The journey already here has no name on it. If it belongs to someone in the file, the two are put together and all the photos stay.');
+      }
       for (const p of got) {
-        const { i, sure } = findSame(all, p), old = all[i];
-        if (old && !sure && !(await askSame($('fix') as HTMLDialogElement, cast(old), cast(p)))) { all.push(p); added.push(called(p)); continue; }
+        const you = !!mine && p.life.me.id === mine, { i, sure } = you ? { i: all.findIndex(o => o.life.me.id === at), sure: false } : findSame(all, p), old = all[i];
+        if (old && !sure && !you && !(await askSame($('fix') as HTMLDialogElement, cast(old), cast(p)))) { all.push(p); added.push(called(p)); continue; }
         if (!old) { all.push(p); added.push(called(p)); continue; }
         const both = sure ? merge(old, p) : combine(old, p);
         if (old.life.me.id === at) at = both.life.me.id;
