@@ -22,7 +22,7 @@ export function askExport(dialog: HTMLDialogElement, o: Look & { /** Keeps the n
       h('label', { htmlFor: 'out-shape' }, 'Shape', shape),
       h('p', { className: 'note' }, 'Plays on TVs, phones and in slideshows. Photos are kept at 1440 pixels, so 4K mostly sharpens the globe and text.')),
     h('fieldset', {}, h('legend', {}, 'Web page'), h('div', { className: 'pick' }, option('page', 'One file that loops for ever', 'up to ' + Math.ceil(pageMb(o.everyone, o.songs)) + ' MB')),
-      h('p', { className: 'note' }, 'Opens in any computer browser, with no internet needed. Sharp at every screen size. Anyone you send it to can see the place names and dates' + (others ? ', and the names, faces, birth years and moves of everyone on the map.' : '.')),
+      h('p', { className: 'note' }, 'Opens in any computer browser, with no internet needed. Sharp at every screen size. For somebody’s phone, send a video: iPhones only show a still preview of a page like this. Anyone you send it to can see the place names and dates' + (others ? ', and the names, faces, birth years and moves of everyone on the map.' : '.')),
       !others && o.me && h('label', { htmlFor: 'out-name' }, 'Your name, so it can be put together with other people’s later', yours)),
     h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: close }, 'Cancel'), h('button', { type: 'submit', className: 'main', id: 'out-go' }, 'Make the file')));
 

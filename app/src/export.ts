@@ -146,6 +146,13 @@ async function shrink(b: Blob, side: number, q: number): Promise<string> {
 }
 const text = async (url: string) => { const r = await fetch(url); if (!r.ok) throw new Error('Could not load ' + url); return r.text(); };
 
+/** What shows when the page cannot run, as in the previews that WhatsApp and Mail open on an iPhone. */
+const SITE = 'https://liaminhawai-cmd.github.io/travelmations/';
+const HELP = `<main id="help"><h1>This is only a preview</h1><p>The animation is in this file, but it cannot play here.</p>
+<h2>On an iPhone or iPad</h2><ol><li>Tap the share button and choose Save to Files.</li><li>In Safari, go to <a href="${SITE}">${SITE.replace(/^https:..|.$/g, '')}</a></li><li>Tap “Put several people together” and choose the saved file. Then tap Done and Play.</li></ol>
+<h2>On a computer or Android</h2><p>Save the file, then open it with Chrome.</p></main>
+<script>(function(){var h=document.getElementById('help');h.hidden=true;addEventListener('error',function(){if(!window.playing)h.hidden=false})})()</script>`;
+
 export async function makePage(o: Look, progress: Progress, signal: AbortSignal): Promise<Made> {
   const leads = showing(o.everyone, o.watch, o.who), stops = leads.flatMap(p => p.stops), title = nameOf(o);
   const files: Packed['files'] = {}, names = new Map<Photo, string>();
@@ -179,7 +186,8 @@ export async function makePage(o: Look, progress: Progress, signal: AbortSignal)
   };
   const script = await text('./assets/viewer.js'), esc = title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;height:100%;background:#0a1a38;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}button{position:fixed;right:14px;top:14px;min-height:44px;padding:8px 16px;font:600 16px system-ui,sans-serif;background:#fff;color:#0b1c33;border:0;border-radius:6px;cursor:pointer;transition:opacity .4s}.quiet{cursor:none}.quiet #hint{opacity:0}#sound{top:auto;right:50%;bottom:32px;transform:translateX(50%);background:#d8321b;color:#fff}</style>
+<style>html,body{margin:0;height:100%;background:#0a1a38;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}button{position:fixed;right:14px;top:14px;min-height:44px;padding:8px 16px;font:600 16px system-ui,sans-serif;background:#fff;color:#0b1c33;border:0;border-radius:6px;cursor:pointer;transition:opacity .4s}.quiet{cursor:none}.quiet #hint{opacity:0}#help{position:fixed;inset:0;z-index:1;overflow:auto;box-sizing:border-box;padding:28px 22px;background:#0a1a38;color:#fff;font:18px/1.5 system-ui,sans-serif}#help[hidden]{display:none}#help h1{margin:0 0 8px;font-size:26px}#help h2{margin:26px 0 6px;font-size:19px}#help ol{margin:0;padding-left:24px}#help li{margin:6px 0}#help a{color:#ffd34d}#sound{top:auto;right:50%;bottom:32px;transform:translateX(50%);background:#d8321b;color:#fff}</style>
+${HELP}
 <canvas aria-label="${esc}"></canvas><button id="hint">Full screen</button>${o.songs.length ? '<button id="sound">Play with music</button>' : ''}
 <script type="application/json" id="trip">${JSON.stringify(packed).replace(/</g, '\\u003c')}</script>
 <script>${script.replace(/<\/script/gi, '<\\/script')}</script></html>`;

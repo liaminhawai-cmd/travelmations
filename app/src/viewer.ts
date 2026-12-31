@@ -66,6 +66,7 @@ if (trip.songs.length) {
   document.addEventListener('visibilitychange', () => { if (document.hidden) sound.hold(); });
 }
 player.play();
+(window as any).playing = true;
 
 const step = (d: number) => { const p = player.playing; player.seek(player.time + d); if (p) player.play(); };
 const full = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => {}); };
