@@ -15,15 +15,17 @@ export function countriesOf(w: any): Country[] {
   });
 }
 
+/** Each stretch of land, whichever way the file has them grouped. */
+export const landOf = (g: any): number[][][][] => (g.features ?? [g]).flatMap((f: any) => (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates));
+
 export interface World { borders: Shape[]; land: Shape[]; countries: Country[] }
 let world: World | null = null, loading: Promise<World> | null = null;
 export function loadWorld(): Promise<World> {
   return (loading ??= import('world-atlas/countries-50m.json').then(m => {
-    const w = m.default as any, g = feature(w, w.objects.land) as any;
-    const polys = (g.features ?? [g]).flatMap((f: any) => (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates));
+    const w = m.default as any;
     return (world = {
       borders: (mesh(w, w.objects.countries, (a, b) => a !== b) as any).coordinates.map((l: number[][]) => ({ coords: l, ...bound(l) })),
-      land: polys.map((p: number[][][]) => ({ coords: p, ...bound(p[0]) })), countries: countriesOf(w),
+      land: landOf(feature(w, w.objects.land)).map(p => ({ coords: p, ...bound(p[0]) })), countries: countriesOf(w),
     });
   }));
 }
@@ -37,7 +39,15 @@ function feel<T>(lon: number, lat: number, test: (p: [number, number]) => T | nu
   return null;
 }
 const holds = (s: Shape, p: [number, number]) => geoDistance(p, s.c) <= s.r + 0.001 && geoContains({ type: 'Polygon', coordinates: s.coords as number[][][] }, p);
-export const findCountry = (all: Country[], lon: number, lat: number) => feel(lon, lat, p => all.find(c => c.shapes.some(s => holds(s, p))) ?? null);
+const placed = new WeakMap<Country[], Map<string, Country | null>>();
+/** Asked about every stop whenever anything changes, so each place is worked out once. */
+export function findCountry(countries: Country[], lon: number, lat: number): Country | null {
+  let known = placed.get(countries);
+  if (!known) placed.set(countries, (known = new Map()));
+  const key = `${lon},${lat}`;
+  if (!known.has(key)) known.set(key, feel(lon, lat, p => countries.find(c => c.shapes.some(s => holds(s, p))) ?? null));
+  return known.get(key)!;
+}
 
 const lands = new Map<string, Shape | null>();
 /** The island or continent a place is on. Null until the map has loaded, or far out at sea. */

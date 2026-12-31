@@ -20,6 +20,7 @@ export function askExport(dialog: HTMLDialogElement, o: Look & { /** Keeps the n
     o.songs.length > 0 && h('p', { className: 'note' }, 'If you post it online, sites like YouTube and Instagram may mute or block songs you do not hold the rights to.'),
     h('fieldset', {}, h('legend', {}, 'Video'), h('div', { className: 'pick' }, (Object.keys(QUALITY) as Quality[]).map(q => option(q, QUALITY[q].label, mb(plan(seconds, q, o.songs.length > 0).mb), q === 'standard'))),
       h('label', { htmlFor: 'out-shape' }, 'Shape', shape),
+      seconds > 300 && h('p', { className: 'note' }, 'A long video takes about as long to make as to watch, and longer on a laptop with no graphics card. 720p, a faster speed under Feel, or one person instead of everyone all make it quicker.'),
       h('p', { className: 'note' }, 'Plays on TVs, phones and in slideshows. Photos are kept at 1440 pixels, so 4K mostly sharpens the globe and text.')),
     h('fieldset', {}, h('legend', {}, 'Web page'), h('div', { className: 'pick' }, option('page', 'One file that loops for ever', 'up to ' + Math.ceil(pageMb(o.everyone, o.songs)) + ' MB')),
       h('p', { className: 'note' }, 'Opens in any computer browser, with no internet needed. Sharp at every screen size. For somebody’s phone, send a video: iPhones only show a still preview of a page like this. Anyone you send it to can see the place names and dates' + (others ? ', and the names, faces, birth years and moves of everyone on the map.' : '.')),
@@ -27,11 +28,15 @@ export function askExport(dialog: HTMLDialogElement, o: Look & { /** Keeps the n
     h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: close }, 'Cancel'), h('button', { type: 'submit', className: 'main', id: 'out-go' }, 'Make the file')));
 
   async function run(kind: string) {
-    const bar = h('progress', { max: 1, value: 0 }), note = h('p', { className: 'note' }, 'Starting'), began = performance.now();
+    const bar = h('progress', { max: 1, value: 0 }), note = h('p', { className: 'note' }, 'Starting'), began = performance.now(), lately: [number, number][] = [];
     dialog.replaceChildren(h('form', { onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'out-title' }, 'Making your file'), bar, note, h('p', { className: 'note' }, 'Keep this tab in front. It slows right down in the background.'), h('div', { className: 'end' }, h('button', { type: 'button', onclick: close }, 'Cancel'))));
     const progress = (k: number) => {
       bar.value = k;
-      const gone = (performance.now() - began) / 1000, left = (gone / k) * (1 - k);
+      // Going by the last stretch only: getting started is slow, and some parts have more to draw than others.
+      const t = performance.now() / 1000, gone = t - began / 1000;
+      lately.push([t, k]);
+      while (lately.length > 2 && t - lately[1][0] > 20) lately.shift();
+      const [t0, k0] = lately[0], left = ((t - t0) / (k - k0)) * (1 - k);
       note.textContent = gone < 4 || !isFinite(left) ? `${Math.round(k * 100)}%` : `${Math.round(k * 100)}%, about ${left < 60 ? plural(Math.max(1, Math.round(left)), 'second') : plural(Math.round(left / 60), 'minute')} left`;
     };
     let body: (Node | null)[];
