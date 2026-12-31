@@ -1,3 +1,4 @@
+import { coloursOf } from './faces';
 import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec } from 'mediabunny';
 import { evenly } from './network';
 import type { Plan } from './beats';
@@ -163,7 +164,7 @@ export async function makePage(o: Look, progress: Progress, signal: AbortSignal)
     areas,
     title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, watch: o.watch, who: o.who, files,
     songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), plan: o.plan, music: o.music && { ...o.music, offset: 0 },
-    people: o.everyone.map(p => pack(p, x => (files[names.get(x)!] ? names.get(x) : undefined), o.watch === 'all' || leads.includes(p))),
+    people: o.everyone.map((p, i, l) => pack({ ...p, colour: coloursOf(l)[i] }, x => (files[names.get(x)!] ? names.get(x) : undefined), o.watch === 'all' || leads.includes(p))),
   };
   const script = await text('./assets/viewer.js'), esc = title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">

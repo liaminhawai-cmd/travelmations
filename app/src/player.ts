@@ -9,7 +9,7 @@ import { bound, countriesOf, findCountry, loadWorld, type Country, type Shape } 
 import { evenly, lineKm } from './network';
 import { MODES, drawHouse, drawVehicle, turns } from './transport';
 import { clockOf, spread, trackOf, whereAt, type Bubble, type Track } from './crowd';
-import { COLOURS, initials } from './faces';
+import { coloursOf, hue, initials } from './faces';
 import { blobOf, type Cast } from './people';
 import { EARTH_KM, angle, clamp } from './geo';
 import { drift } from './drift';
@@ -102,10 +102,21 @@ export class Player {
     if (!fixed) requestAnimationFrame(this.frame);
   }
 
+  /** Everybody's colour, and the colours to draw each leg in: one for each person on it, in rainbow order. Empty for a journey alone, whose lines show how it was travelled. */
+  private dyes: string[] = [];
+  private bands: string[][] = [];
+  private get many() { return this.everyone.filter(p => p.stops.length).length > 1; }
+  /** Whose colour a place is marked in. */
+  private mark(i: number) { return (this.many && this.dyes[this.lead >= 0 ? this.lead : this.everyone.findIndex(p => p.id === this.stops[i].who)]) || RED; }
   /** Where the others are at each moment of this run. */
   private follows() {
     const clock = this.everyone.length > 1 ? clockOf(this.stops, this.tl) : [];
     this.tracks = this.everyone.map((p, i) => (i === this.lead ? null : trackOf(p, clock, { stops: this.stops, tl: this.tl })));
+    this.dyes = coloursOf(this.everyone);
+    this.bands = !this.many ? [] : this.stops.slice(1).map((s, i) => {
+      const on = this.everyone.flatMap((p, j) => (s.crew ? s.crew.includes(p.id) : j === this.lead || this.tracks[j]?.aboard.includes(i)) ? [this.dyes[j]] : []);
+      return on.sort((a, b) => hue(a) - hue(b));
+    });
   }
   set(stops: Stop[], tl: Timeline, title: string, everyone: Cast[] = [], lead = -1) {
     this.everyone = everyone; this.lead = lead;
@@ -269,8 +280,8 @@ export class Player {
     if (this.mode === 'landing') { this.landing(cam); return; }
     const here = seg.kind === 'stop' || seg.kind === 'unfold' ? seg.stop : seg.kind === 'fly' ? seg.from : seg.kind === 'intro' ? -1 : this.stops.length - 1;
     const k = clamp((this.time - seg.t0) / seg.dur, 0, 1);
-    for (let i = 0; i < Math.min(this.legs.length, here); i++) this.route(cam, this.legs[i], 1);
-    if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap));
+    for (let i = 0; i < Math.min(this.legs.length, here); i++) this.route(cam, this.legs[i], 1, this.bands[i]);
+    if (seg.kind === 'fly') this.route(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap), this.bands[seg.from]);
     this.pins(cam, seg, here);
     const moving = seg.kind === 'fly' ? this.vehicle(cam, this.legs[seg.from], flight(k, this.tl.tune?.snap)) : null;
     this.crowd(cam, seg, moving ?? null, k);
@@ -375,12 +386,13 @@ export class Player {
     return near ? o.near : o.far;
   }
 
-  private route(cam: Camera, l: Leg, k: number) {
+  private route(cam: Camera, l: Leg, k: number, bands: string[] = []) {
     if (l.by === 'none' || (this.legs.length > 40 && !this.onScreen(cam, l))) return;
-    const { simple, dash } = MODES[l.by], pale = this.plain || !this.earth.ok, colour = (pale && simple) || MODES[l.by].colour, skip = k < 1 ? 1 : clamp(Math.floor(2.5 / (l.gap * cam.R)), 1, 40);
+    const { simple, dash } = MODES[l.by], pale = this.plain || !this.earth.ok, dyes = bands.length ? bands : [(pale && simple) || MODES[l.by].colour], skip = k < 1 ? 1 : clamp(Math.floor(2.5 / (l.gap * cam.R)), 1, 40);
     const x = this.x, n = l.pts.length - 1, end = k * n;
-    const run = (lift: number) => {
-      x.beginPath();
+    /** The line on the screen, in as many pieces as can be seen of it. */
+    const trace = (lift: number) => {
+      const out: { x: number; y: number }[][] = [];
       let down = false, was = 0;
       const last = Math.ceil(end);
       for (let i = 0; i <= last; i = i < last ? Math.min(last, i + skip) : i + 1) {
@@ -390,18 +402,37 @@ export class Player {
         const p = project(cam, b.lat + (a.lat - b.lat) * f, b.lon + dl * f, (b.h + (a.h - b.h) * f) * lift);
         if (!p.seen) { down = false; continue; }
         // On a flat map a line can leave one side and come back on the other.
-        if (down && !(cam.flat && Math.abs(p.x - was) > cam.R)) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y);
+        if (down && !(cam.flat && Math.abs(p.x - was) > cam.R)) out.at(-1)!.push({ x: p.x, y: p.y }); else out.push([{ x: p.x, y: p.y }]);
         down = true; was = p.x;
       }
+      return out;
+    };
+    const lay = (line: { x: number; y: number }[][], off = 0) => {
+      x.beginPath();
+      const first = line[0]?.[0], tip = line.at(-1)?.at(-1);
+      for (const run of line) run.forEach((p, i) => {
+        let px = p.x, py = p.y;
+        if (off) {
+          // Side by side, coming together at each end. Bends are smoothed, or tight ones would tie knots.
+          const a = run[Math.max(0, i - 3)], b = run[Math.min(run.length - 1, i + 3)], d = Math.hypot(b.x - a.x, b.y - a.y) || 1, by = off * Math.min(1, Math.hypot(p.x - first!.x, p.y - first!.y) / 18, Math.hypot(p.x - tip!.x, p.y - tip!.y) / 18);
+          px -= ((b.y - a.y) / d) * by; py += ((b.x - a.x) / d) * by;
+        }
+        if (i) x.lineTo(px, py); else x.moveTo(px, py);
+      });
     };
     x.lineCap = x.lineJoin = 'round';
-    if (l.by === 'plane') { run(0); x.strokeStyle = 'rgba(5,15,30,.28)'; x.lineWidth = 3; x.stroke(); }
-    run(1);
+    const fly = l.by === 'plane', wide = dyes.length > 1 ? 2.8 : fly ? 2.6 : 3, rim = pale ? 1 : fly ? 0.95 : 1.25;
+    // There and back again keeps everyone on the same side.
+    const way = l.pts[0].lon + l.pts[0].lat / 1e3 > l.pts[n].lon + l.pts[n].lat / 1e3 ? -1 : 1, side = (i: number) => (i - (dyes.length - 1) / 2) * wide * way;
+    if (fly) { lay(trace(0)); x.strokeStyle = 'rgba(5,15,30,.28)'; x.lineWidth = 3; x.stroke(); }
+    const line = trace(1);
     // Air is white-edged and high; on the ground a dark edge keeps pale colours clear of pale land.
-    if (l.by === 'plane' && !pale) { x.strokeStyle = '#fff'; x.lineWidth = 4.5; } else { x.strokeStyle = pale ? '#000' : 'rgba(8,20,40,.75)'; x.lineWidth = pale ? 5 : 5.5; }
-    x.stroke();
+    x.strokeStyle = fly && !pale ? '#fff' : pale ? '#000' : 'rgb(8,20,40)'; x.lineWidth = wide + rim * 2;
+    dyes.forEach((_, i) => { lay(line, side(i)); x.stroke(); });
     if (dash) x.setLineDash(dash);
-    x.strokeStyle = colour; x.lineWidth = l.by === 'plane' ? 2.6 : 3; x.stroke(); x.setLineDash([]);
+    x.lineWidth = wide;
+    dyes.forEach((c, i) => { lay(line, side(i)); x.strokeStyle = c; x.stroke(); });
+    x.setLineDash([]);
   }
 
   /** Whether any of a leg could be on screen. There can be hundreds of them. */
@@ -459,7 +490,7 @@ export class Player {
         x.beginPath();
         let down = false, was = 0;
         for (let j = 0; j <= 24; j++) { const g = go((u * j) / 24), v = project(cam, g[1], g[0]); if (!v.seen) { down = false; continue; } if (down && !(cam.flat && Math.abs(v.x - was) > cam.R)) x.lineTo(v.x, v.y); else x.moveTo(v.x, v.y); down = true; was = v.x; }
-        x.globalAlpha = trail * w.here * 0.85; x.strokeStyle = COLOURS[i % COLOURS.length]; x.lineWidth = 2.5; x.lineCap = 'round'; x.stroke(); x.globalAlpha = 1;
+        x.globalAlpha = trail * w.here * 0.85; x.strokeStyle = this.dyes[i]; x.lineWidth = 2.5; x.lineCap = 'round'; x.stroke(); x.globalAlpha = 1;
       }
       if (!q.seen || q.z < 0.05 || q.x < -r || q.x > this.w + r || q.y < -r || q.y > this.h + r * 3) return;
       const grow = r * (0.4 + 0.6 * w.here);
@@ -467,7 +498,7 @@ export class Player {
     });
     const placed = spread(bubbles), named = who.length <= 9;
     // The one being followed goes on last, so nobody covers them.
-    for (let j = who.length - 1; j >= 0; j--) { const o = who[j], b = placed[j]; this.face(o.p, COLOURS[o.i % COLOURS.length], b.x, b.y, b.r, o.a, many && named ? o.p.name.split(/\s+/)[0] : '', o.at); }
+    for (let j = who.length - 1; j >= 0; j--) { const o = who[j], b = placed[j]; this.face(o.p, this.dyes[o.i], b.x, b.y, b.r, o.a, many && named ? o.p.name.split(/\s+/)[0] : '', o.at); }
   }
 
   private vehicle(cam: Camera, l: Leg, k: number) {
@@ -498,7 +529,7 @@ export class Player {
       const been = i <= here && i !== now;
       if (!been && i !== now && this.tl.quick) continue;
       if (i !== now) {
-        x.beginPath(); x.arc(p.x, p.y, been ? 3.5 : 3, 0, 7); x.fillStyle = been ? RED : '#fff'; x.fill();
+        x.beginPath(); x.arc(p.x, p.y, been ? 3.5 : 3, 0, 7); x.fillStyle = been ? this.mark(i) : '#fff'; x.fill();
         if (been) { x.lineWidth = 1.5; x.strokeStyle = '#fff'; x.stroke(); }
       }
       if (!been || (!s.home && !s.shown.length) || used.some(u => Math.hypot(u.x - p.x, u.y - p.y) < size * 0.95)) continue;
@@ -511,8 +542,8 @@ export class Player {
     }
     if (now >= 0) {
       const s = this.stops[now], p = project(cam, s.lat, s.lon);
-      x.beginPath(); x.arc(p.x, p.y, 13 + 9 * this.pulse(), 0, 7); x.fillStyle = 'rgba(255,75,51,.28)'; x.fill();
-      x.beginPath(); x.arc(p.x, p.y, 6.5, 0, 7); x.fillStyle = RED; x.fill(); x.lineWidth = 2.5; x.strokeStyle = '#fff'; x.stroke();
+      x.beginPath(); x.arc(p.x, p.y, 13 + 9 * this.pulse(), 0, 7); x.fillStyle = this.mark(now) + '47'; x.fill();
+      x.beginPath(); x.arc(p.x, p.y, 6.5, 0, 7); x.fillStyle = this.mark(now); x.fill(); x.lineWidth = 2.5; x.strokeStyle = '#fff'; x.stroke();
     }
   }
 
@@ -585,14 +616,14 @@ export class Player {
     x.restore();
   }
 
-  /** A line of the story, in the colour of how you travelled. */
+  /** A line of the story, in the colour of how you travelled, unless colours stand for people. */
   private caption(s: Stop, a: number) {
     if (!s.note || a <= 0) return;
     const x = this.x, size = this.shrinkTo(s.note, clamp(Math.min(this.w, this.h) * 0.04, 18, 40), 600, this.w - 32);
     x.save();
     x.globalAlpha = a; x.font = `600 ${size}px ${FONT}`; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.lineJoin = 'round';
     x.lineWidth = 6; x.strokeStyle = 'rgba(3,10,20,.85)'; x.strokeText(s.note, this.w / 2, this.h - this.bottom - 26);
-    x.fillStyle = s.by === 'none' ? '#fff' : MODES[s.by].simple ?? MODES[s.by].colour; x.fillText(s.note, this.w / 2, this.h - this.bottom - 26);
+    x.fillStyle = s.by === 'none' || this.many ? '#fff' : MODES[s.by].simple ?? MODES[s.by].colour; x.fillText(s.note, this.w / 2, this.h - this.bottom - 26);
     x.restore();
   }
 

@@ -6,9 +6,9 @@ import type { Stop } from './types';
 /** What the camera does: stays on one person, gives each of them a turn, or goes wherever anybody goes. */
 export type Watch = 'one' | 'turns' | 'all';
 export const WATCH: Record<Watch, [label: string, about: string]> = {
-  one: ['Loop one person', 'One main character, over and over, with everyone else in the background. Pick whose with the faces beside Play.'],
-  turns: ['Loop through several', 'One main character’s whole story, then the next, oldest first, round and round. Tick who gets a turn below. The rest stay in the background.'],
-  all: ['Jump between everyone', 'One story of the whole family from start to finish. The camera jumps to whoever is on the move.'],
+  one: ['One person', 'One main character, over and over, with everyone else in the background. Pick whose with the faces beside these buttons.'],
+  turns: ['Person to person', 'One main character’s whole story, then the next, oldest first, round and round. Tick who gets a turn below. The rest stay in the background.'],
+  all: ['Whoever is travelling', 'One story of the whole family from start to finish. Any time somebody travels, the camera follows them.'],
 };
 
 const near = (a: Stop, b: Stop) => km(a, b) < 25, SAME = 3 * DAY;
@@ -34,7 +34,7 @@ export function together(all: Cast[]): Cast {
   const like = (s: Stop, own: Partial<Stop>): Stop => Object.assign(Object.create(s), own);
   for (const g of groups) {
     const { p, from, to, t } = g.reduce((a, b) => (b.to.shown.length > a.to.shown.length || (b.to.shown.length === a.to.shown.length && !!(b.to.note || b.to.path) && !(a.to.note || a.to.path)) ? b : a)), cam = stops.at(-1), who = names(g.map(x => x.p));
-    const shown = g.length > 1 ? g.flatMap(x => x.to.shown) : to.shown, about = { span: [t, t] as [number, number], who: p.id };
+    const shown = g.length > 1 ? g.flatMap(x => x.to.shown) : to.shown, about = { span: [t, t] as [number, number], who: p.id, crew: g.map(x => x.p.id) };
     // Pottering about at home is not worth a trip across the world to see.
     if (from && km(from, to) < 3 && !shown.length && !to.path) continue;
     if (cam && from && km(cam, from) > 5) stops.push(like(from, { ...about, key: `${p.id}/${to.key}<`, own: from.key, shown: [], photos: [], by: 'none', note: undefined, path: undefined, over: undefined, traced: true, pan: 'through' }));

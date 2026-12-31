@@ -6,7 +6,7 @@ import type { Cast } from './people';
 import { WATCH, type Watch } from './together';
 import { TEMPLATE, type Spot } from './family';
 
-import { COLOURS, initials } from './faces';
+import { coloursOf, initials } from './faces';
 
 export function faceEl(p: { name: string; face?: string }, colour: string, size: number) {
   const e = p.face ? h('img', { className: 'face', src: p.face, alt: '' }) : h('span', { className: 'face', 'aria-hidden': 'true' }, initials(p.name));
@@ -14,7 +14,7 @@ export function faceEl(p: { name: string; face?: string }, colour: string, size:
   return e;
 }
 
-type Change = { name?: string; born?: number; died?: number; face?: string; lead?: boolean };
+type Change = { name?: string; born?: number; died?: number; face?: string; colour?: string; lead?: boolean };
 export interface CastHost {
   people(): Cast[]; on(): string; colour(p: Cast): string;
   set(id: string, change: Change): void; edit(id: string): void; create(name: string): void;
@@ -38,7 +38,8 @@ export function drawCast(dialog: HTMLDialogElement, host: CastHost) {
     const name = h('input', { id: `ca-name${i}`, type: 'text', value: p.name, placeholder: 'Their name', autocomplete: 'off', onchange: () => host.set(p.id, { name: name.value.trim() || undefined }) });
     return h('div', { className: 'person' },
       h('button', { id: `ca-face${i}`, className: 'facebtn', title: 'Choose a face', 'aria-label': `Choose a face for ${p.name || 'this person'}`, onclick: () => askFace($('face') as HTMLDialogElement, p, face => host.set(p.id, { face })) }, faceEl(p, host.colour(p), 56), h('span', {}, p.face ? 'Change' : 'Add face')),
-      h('div', { className: 'who' }, h('label', { htmlFor: `ca-name${i}` }, 'Name', name), year(`ca-born${i}`, 'Born', p.born, y => host.set(p.id, { born: y === undefined ? undefined : Date.UTC(y, 0, 1) })), year(`ca-died${i}`, 'Died', p.died, y => host.set(p.id, { died: y === undefined ? undefined : Date.UTC(y, 11, 31) }))),
+      h('div', { className: 'who' }, h('label', { htmlFor: `ca-name${i}` }, 'Name', name), year(`ca-born${i}`, 'Born', p.born, y => host.set(p.id, { born: y === undefined ? undefined : Date.UTC(y, 0, 1) })), year(`ca-died${i}`, 'Died', p.died, y => host.set(p.id, { died: y === undefined ? undefined : Date.UTC(y, 11, 31) })),
+        h('label', { htmlFor: `ca-dye${i}` }, 'Colour', h('input', { id: `ca-dye${i}`, type: 'color', value: host.colour(p), onchange: (e: Event) => host.set(p.id, { colour: (e.target as HTMLInputElement).value }) }))),
       h('div', { className: 'does' },
         h('label', { className: 'tick', htmlFor: `ca-lead${i}` }, h('input', { id: `ca-lead${i}`, type: 'checkbox', checked: p.lead, onchange: (e: Event) => host.set(p.id, { lead: (e.target as HTMLInputElement).checked }) }), 'Gets a turn on camera'),
         h('button', { id: `ca-edit${i}`, onclick: () => host.edit(p.id) }, 'Edit their journey'),
@@ -140,7 +141,7 @@ export function askWho(dialog: HTMLDialogElement, all: Cast[], on: string, title
   return new Promise(ok => {
     const done = (x: string | null) => { dialog.close(); ok(x); }, sorted = [...all].sort((a, b) => +(b.id === on) - +(a.id === on));
     dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'fix-title' }, title), note && h('p', { className: 'note' }, note),
-      h('div', { className: 'whose' }, sorted.map(p => h('button', { type: 'button', onclick: () => done(p.id) }, faceEl(p, COLOURS[all.indexOf(p) % COLOURS.length], 56), p.name || 'No name yet'))),
+      h('div', { className: 'whose' }, sorted.map(p => h('button', { type: 'button', onclick: () => done(p.id) }, faceEl(p, coloursOf(all)[all.indexOf(p)], 56), p.name || 'No name yet'))),
       h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: () => done(null) }, 'Cancel'), h('button', { type: 'button', onclick: () => done('') }, other))));
     dialog.oncancel = e => { e.preventDefault(); done(null); };
     dialog.showModal();

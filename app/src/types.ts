@@ -67,7 +67,7 @@ export interface Stay { id: string; lat: number; lon: number; label: string; fro
 export interface Step { id: string; name: string; lat: number; lon: number; year: number; by: Mode; path?: [number, number][]; note?: string; /** When exactly, where that is known, and how to put it. */ span?: [number, number]; dates?: string }
 
 /** `lead` is whether the camera follows them, unless it is false. `changed` settles which of two copies is newer. */
-export interface Me { id: string; name?: string; born?: number; died?: number; face?: string; lead?: boolean; changed?: number; /** When each detail was changed, by the names merge.ts gives them. */ at?: Record<string, number[]> }
+export interface Me { id: string; name?: string; born?: number; died?: number; face?: string; colour?: string; lead?: boolean; changed?: number; /** When each detail was changed, by the names merge.ts gives them. */ at?: Record<string, number[]> }
 
 /** Everything the user changed, kept apart from the photos so it can be undone or reset. */
 export interface Edits {
@@ -157,6 +157,8 @@ export interface Stop extends Visit {
   over?: Pass[];
   /** When following everyone: whose stop this is, and its key there. */
   who?: string; own?: string;
+  /** And everybody who came here together. */
+  crew?: string[];
   /** The camera only moves across to here, with nobody travelling: to pick somebody up, or to stay. */
   pan?: 'through' | 'to';
   /** Looked for one and there was none. */

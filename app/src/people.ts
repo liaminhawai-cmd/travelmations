@@ -1,13 +1,14 @@
 import { buildTrip, type Trip } from './trip';
 import { inSongs, type Score } from './beats';
 import { DAY } from './dates';
+import { isColour } from './faces';
 import { NORMAL } from './tune';
 import type { Edits, Home, Me, Mode, Photo, Precision, Size, Stay, Step, Stop } from './types';
 
 /** One person's whole journey, as it can be worked on. Everybody is one of these, whoever has the page open. */
 export interface Person { life: Edits & { me: Me }; photos: Photo[] }
 /** The same, worked out and ready to show. */
-export interface Cast { id: string; name: string; born?: number; died?: number; face?: string; lead: boolean; title: string; stops: Stop[]; from?: Person }
+export interface Cast { id: string; name: string; born?: number; died?: number; face?: string; colour?: string; lead: boolean; title: string; stops: Stop[]; from?: Person }
 
 /** Settings for the whole show, not for any one person. */
 const STYLE = ['speed', 'sync', 'volume', 'playout', 'plain', 'unfold', 'quick', 'tune', 'watch'] as const;
@@ -20,7 +21,7 @@ const yearOf = (t: number) => new Date(t).getUTCFullYear();
 export function castOf(p: Person, trip: Trip): Cast {
   const { me } = p.life, stops = until(trip.stops, me.died);
   return {
-    id: me.id, name: me.name ?? '', face: me.face, born: p.life.born ?? me.born, died: me.died, lead: me.lead !== false, stops, from: p,
+    id: me.id, name: me.name ?? '', face: me.face, colour: me.colour, born: p.life.born ?? me.born, died: me.died, lead: me.lead !== false, stops, from: p,
     title: me.died && stops.length && !p.life.title ? `${yearOf(p.life.born ?? me.born ?? stops[0].span![0])} to ${yearOf(me.died)}` : trip.title,
   };
 }
@@ -55,7 +56,7 @@ export function blobOf(uri: string): Blob {
 export interface PackedStop { name: string; country: string; dates: string; lat: number; lon: number; count: number; by: Mode; note?: string; home?: boolean; lived?: boolean; state?: string; town?: string; over?: { id: string; town?: boolean; at: number; lon: number; lat: number }[]; stays?: string[]; span?: [number, number]; path?: [number, number][]; shown: { file: string; aspect: number; size: Size }[] }
 interface PackedPhoto { id: string; file: string; t: number; wall: number; lat: number; lon: number; place?: string; aspect: number }
 /** `stops` is for playing the page. `life` and `photos` are for carrying on with it in the app. */
-export interface PackedPerson { id: string; name: string; born?: number; died?: number; face?: string; lead: boolean; title: string; stops: PackedStop[]; life?: Edits & { me: Me }; photos?: PackedPhoto[] }
+export interface PackedPerson { id: string; name: string; born?: number; died?: number; face?: string; colour?: string; lead: boolean; title: string; stops: PackedStop[]; life?: Edits & { me: Me }; photos?: PackedPhoto[] }
 
 const two = (n: number) => +n.toFixed(2);
 /** No finer than the page already says in words: the day for a trip, the month for a home. */
@@ -104,7 +105,7 @@ function portable(p: Cast, file: (x: Photo) => string | undefined): { life: Edit
     life: {
       ...e, ...born, homes: spot(e.homes), stays: spot(e.stays), script: spot(e.script), base: life.homes || !trip ? spot(e.base) : spot(trip.homes), reach: life.reach ?? trip?.reach,
       pick: { ...e.pick, ...fixed.pick }, size: { ...e.size, ...fixed.size }, stops: { ...fixed.stops, ...e.stops }, legs: { ...e.legs, ...fixed.legs },
-      me: { id: p.id, name: p.name || undefined, face: p.face, lead: p.lead, changed: life.me.changed, at: e.me!.at, born: life.me.born === undefined ? undefined : blur(life.me.born, true), died: p.died === undefined ? undefined : blur(p.died, true) },
+      me: { id: p.id, name: p.name || undefined, face: p.face, colour: life.me.colour, lead: p.lead, changed: life.me.changed, at: e.me!.at, born: life.me.born === undefined ? undefined : blur(life.me.born, true), died: p.died === undefined ? undefined : blur(p.died, true) },
     },
   };
 }
@@ -112,7 +113,7 @@ function portable(p: Cast, file: (x: Photo) => string | undefined): { life: Edit
 /** `file` gives the name a photo was packed under. `full` is for those the camera follows. The rest need only where and when. */
 export function pack(p: Cast, file: (x: Photo) => string | undefined, full: boolean): PackedPerson {
   return {
-    id: p.id, name: p.name, born: p.born === undefined ? undefined : blur(p.born, true), died: p.died === undefined ? undefined : blur(p.died, true), face: p.face, lead: p.lead, title: p.title,
+    id: p.id, name: p.name, born: p.born === undefined ? undefined : blur(p.born, true), died: p.died === undefined ? undefined : blur(p.died, true), face: p.face, colour: p.colour, lead: p.lead, title: p.title,
     ...(p.from && portable(p, file)),
     // Two decimals is about a kilometre: enough for a globe, not enough to find a front door.
     stops: p.stops.map((s): [Stop, PackedStop] => [s, {
@@ -147,7 +148,7 @@ function clean(x: any, p: any, id: string, name: string): Edits & { me: Me } {
     stays: Array.isArray(x.stays) ? list(x.stays).flatMap((s): Stay[] => (spotted(s) && num(s.from) !== undefined ? [{ id: str(s.id), lat: s.lat, lon: s.lon, label: str(s.label), from: s.from, to: Math.max(s.from, num(s.to) ?? s.from), precision: exact(s.precision) ?? 'day', say: exact(s.say) }] : [])) : undefined,
     script: list(x.script).length ? list(x.script).flatMap((s, i): Step[] => (spotted(s) && num(s.year) !== undefined ? [{ id: str(s.id) || 's' + i, name: str(s.name), lat: s.lat, lon: s.lon, year: s.year, by: mode(s.by) ?? 'car', path: line(s.path), note: str(s.note) || undefined, span: pair(s.span), dates: str(s.dates) || undefined }] : [])) : undefined,
     pick: table(x.pick, flag), size: table(x.size, sizeOf), legs: table(x.legs, mode), joins: table(x.joins, v => str(v) || undefined), stops: table(x.stops, v => (v && typeof v === 'object' ? { name: str(v.name) || undefined, include: flag(v.include) } : undefined)),
-    me: { id, name: str(p.name) || name || undefined, born: num(x.me?.born ?? (x.born === undefined ? p.born : undefined)), died: num(p.died), face: image(p.face) ? p.face : undefined, lead: !!p.lead, changed: num(x.me?.changed),
+    me: { id, name: str(p.name) || name || undefined, born: num(x.me?.born ?? (x.born === undefined ? p.born : undefined)), died: num(p.died), face: image(p.face) ? p.face : undefined, colour: isColour(x.me?.colour) ? x.me.colour : undefined, lead: !!p.lead, changed: num(x.me?.changed),
       at: x.me?.at && typeof x.me.at === 'object' ? table(x.me.at, v => (Array.isArray(v) && v.length && v.every(n => num(n) !== undefined) ? v.slice(-12) as number[] : undefined)) : { '*': [num(x.me?.changed) ?? 1] } },
   };
   return JSON.parse(JSON.stringify(e));

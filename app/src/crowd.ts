@@ -29,7 +29,7 @@ export const dateAt = (c: Clock, t: number) => mix(c, t, 0);
 export const timeAt = (c: Clock, date: number) => (!c.length || date > c.at(-1)![1] ? Infinity : date < c[0][1] ? -Infinity : mix(c, date, 1));
 
 type At = { lat: number; lon: number };
-export interface Track { from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At; /** In the same vehicle as the one being followed. */ ride?: boolean }[] }
+export interface Track { /** Which of the leader's moves they shared, by the stop each left from. */ aboard: number[]; from: number; to: number; start: At; moves: { t0: number; t1: number; a: At; b: At; /** In the same vehicle as the one being followed. */ ride?: boolean }[] }
 const TRAVEL = 1.3, LEAST = 0.6;
 /** How long somebody newly born is seen where they were born before going anywhere, or they seem to fall out of the sky. */
 const SETTLE = 1.5;
@@ -50,7 +50,7 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
   if (from === Infinity || to === -Infinity) return null;
   let start: At = stops[0], latest = -Infinity, rode = 0;
   const legs = lead?.tl.segs.filter(s => s.kind === 'fly') ?? [];
-  const moves: Track['moves'] = [];
+  const moves: Track['moves'] = [], aboard: number[] = [];
   for (const s of stops.slice(1)) {
     latest = Math.max(latest, s.span![0]);
     const last = moves.at(-1), at0 = last?.b ?? start;
@@ -59,6 +59,7 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
       const l = legs[mate], t0 = l.t0, t1 = l.t0 + l.dur;
       rode = mate + 1;
       if (t1 > to) break;
+      aboard.push(l.from);
       // Still catching up on a short trip when the next one leaves: that one matters more.
       while (moves.length > 1 && moves.at(-1)!.t0 >= t0) { const x = moves.pop()!; moves.at(-1)!.b = x.b; }
       const last = moves.at(-1);
@@ -80,7 +81,7 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
     const born = !last && from > 0, t0 = Math.max(last?.t1 ?? (born ? from + SETTLE : 0), t1 - TRAVEL);
     moves.push({ t0, t1: Math.max(t1, t0 + (last ? LEAST : born ? TRAVEL : 0.3)), a: at, b: s });
   }
-  return { from, to, start, moves };
+  return { aboard, from, to, start, moves };
 }
 /** Where they are, how far through a move, and how much they are here at all: they come and go gently. */
 export function whereAt(k: Track, t: number): { a: At; b: At; u: number; here: number; since: number; ride?: boolean } {

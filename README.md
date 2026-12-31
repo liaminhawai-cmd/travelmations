@@ -37,14 +37,15 @@ Add songs with the Music button, or drop audio files on the page. The beat is fo
 
 The People button puts more than one journey on the same globe. Everyone moves by the same calendar as a small face.
 
-- **What the camera does** is picked beside Play. It loops one person, loops through several (each ticked person’s whole story, oldest first, with the rest in the background), or jumps between everyone: one story of the whole family, going to whoever is on the move. Exports do the same.
+- **What the camera does** is picked with the Camera buttons above Play, once two people have journeys. **One person** loops their story. **Person to person** plays each ticked person’s whole story, oldest first, with the rest in the background. **Whoever is travelling** is one story of the whole family: any time somebody travels, the camera follows them. Exports do the same.
 - **Side by side** in the Timeline gives each person a column, going down through the years. The faces above it switch between people.
 
 - **Everybody can be edited** by whoever has the page open: homes, trips, photos, faces and dates. People can be added by hand, from a file or from a spreadsheet.
 - **Import** is always there, beside Play and in the Timeline. It takes family files, spreadsheets, photos and songs, in any mix, as does dropping them on the page.
 - **Sharing a file:** the exported web page holds everybody in it, ready to carry on with. Anyone can add it to their own copy of the site, change or add to any of it, and send theirs back. Copies are put together one detail at a time, with the photos from both. What only one side changed comes across by itself. What both changed differently is listed to choose from, one by one or all at once, and nothing changes until that is done. Two separate write-ups of one person are put together.
 - **The family sheet** is a CSV with a row for each home or trip. One sheet can hold a whole family. Leaving dates are not needed, a year is enough for any date, and places that could be more than one town are checked when it is added.
-- **Travelling together:** people who go from one place to another within a few days of each other share the vehicle.
+- **Colours:** each person has their own, for the ring round their face and the line they leave. It can be changed under People and goes with them in exported pages. A journey alone on the map is coloured by how it was travelled instead.
+- **Travelling together:** people who go from one place to another within a few days of each other share the vehicle, with a line for each of them side by side.
 
 Nothing in an added file is run, only its data is read. Exported pages are not encrypted. They carry the names, faces, birth dates to the month, homes and trips of everyone on the map, so send them only to people who should have all that. `.gitignore` keeps them out of here.
 

@@ -23,7 +23,7 @@ import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
 import { AUDIO, DEFAULT_SYNC, drawMusic, planOf, readSong, scoreOf, type Song } from './music';
 import { NORMAL, drawTune, type Tune } from './tune';
 import { askClashes, askPlaces, askSame, askWho, drawCast, faceEl } from './cast';
-import { COLOURS } from './faces';
+import { coloursOf } from './faces';
 import { peopleFrom, askAs, placesIn, readSheet, type Row, type Spot } from './family';
 import { cast, castOf, inkOf, lifeOf, onward, runs, short, styleIn, styleOf, titleOf, unpack, type Cast, type Person } from './people';
 import { combine, dated, differs, findSame, join, mark, markPhotos, type Clash } from './merge';
@@ -46,6 +46,7 @@ const ME = () => edits.me.id;
 const list = (): Person[] => people.toSpliced(slot, 0, { life: edits, photos });
 /** Everyone as they are shown, and those the camera follows, oldest first. */
 let crowd: Cast[] = [], turns: Cast[] = [];
+const tint = (p: Cast) => coloursOf(crowd)[crowd.indexOf(p)];
 const now = (): Cast | undefined => crowd[slot];
 const stopsNow = () => now()?.stops ?? [];
 /** Everybody's moves as one journey, while the camera follows them all. */
@@ -684,12 +685,12 @@ function follow(id: string) {
 }
 /** A face for each person with a run of their own, and for whoever is on screen. */
 function drawTurns() {
-  const box = $('turns'), it = now(), can = crowd.filter(p => p.stops.length), show = clan ? [] : edits.watch === 'one' ? can : it && !turns.includes(it) ? [it, ...turns] : turns, pick = $('watch') as HTMLSelectElement;
-  pick.hidden = can.length < 2;
-  if (!pick.options.length) pick.append(...(Object.keys(WATCH) as Watch[]).map(w => h('option', { value: w }, WATCH[w][0])));
-  pick.value = edits.watch ?? 'turns';
+  const box = $('turns'), it = now(), can = crowd.filter(p => p.stops.length), show = clan ? [] : edits.watch === 'one' ? can : it && !turns.includes(it) ? [it, ...turns] : turns;
+  $('camera').hidden = can.length < 2;
+  if (!$('watch').childElementCount) $('watch').append(...(Object.keys(WATCH) as Watch[]).map(w => h('button', { id: 'watch-' + w, title: WATCH[w][1], onclick: () => setWatch(w) }, WATCH[w][0])));
+  for (const w of Object.keys(WATCH) as Watch[]) $('watch-' + w).setAttribute('aria-pressed', String(w === (edits.watch ?? 'turns')));
   box.hidden = show.length < 2;
-  box.replaceChildren(...(box.hidden ? [] : show.map(p => h('button', { title: `Follow ${p.name || 'this person'}`, 'aria-label': `Follow ${p.name || 'this person'}`, 'aria-pressed': String(p === it), onclick: () => follow(p.id) }, faceEl(p, COLOURS[crowd.indexOf(p) % COLOURS.length], 36)))));
+  box.replaceChildren(...(box.hidden ? [] : show.map(p => h('button', { title: `Follow ${p.name || 'this person'}`, 'aria-label': `Follow ${p.name || 'this person'}`, 'aria-pressed': String(p === it), onclick: () => follow(p.id) }, faceEl(p, tint(p), 36)))));
 }
 /** Changes what is written about anybody, on screen or not. */
 function rewrite(id: string, edit: (e: Life) => void) {
@@ -721,7 +722,6 @@ function setWatch(w: Watch) {
   // That takes at least two of them, so straight to where they are ticked.
   if (w === 'turns' && turns.length < 2 && !($('kin') as HTMLDialogElement).open) { kin(); toast(`Only ${turns[0]?.name || 'one person'} has a turn so far. Tick who else gets one.`); }
 }
-$('watch').onchange = () => { const s = $('watch') as HTMLSelectElement; setWatch(s.value as Watch); s.blur(); };
 let resumeAfterKin = false;
 function kin() {
   resumeAfterKin = player.playing && player.mode === 'trip';
@@ -731,7 +731,7 @@ function kin() {
 function showKin() {
   const dialog = $('kin') as HTMLDialogElement;
   drawCast(dialog, {
-    people: () => (player.mode === 'trip' ? crowd.filter((p, i) => i !== slot || !blank()) : []), on: ME, colour: p => COLOURS[crowd.indexOf(p) % COLOURS.length],
+    people: () => (player.mode === 'trip' ? crowd.filter((p, i) => i !== slot || !blank()) : []), on: ME, colour: p => tint(p),
     set: (id, c) => {
       rewrite(id, e => { Object.assign(e.me, c); if ('born' in c && hasLife(e)) { delete e.me.born; if (c.born === undefined) { delete e.born; delete e.bornAs; } else { e.born = c.born; e.bornAs = 'year'; } } });
       showKin();
@@ -889,7 +889,7 @@ $('export').onclick = async () => { player.pause(); music(false); feel(false); a
   askExport($('out') as HTMLDialogElement, { everyone: all, watch: edits.watch, who: ME(), me: now(), named: name => change(e => { e.me!.name = name || undefined; }), speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
 let going = false;
 $('way').onclick = () => { going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
-function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { bring: () => files.click(), people: () => crowd.filter((p, i) => i !== slot || !blank()), on: ME, colour: p => COLOURS[crowd.indexOf(p) % COLOURS.length], follow, who: () => (people.length ? edits.me.name || 'Somebody new' : ''), trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (!stopsNow().length) { swap(turns[0].id); rebuild(); } if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
+function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { bring: () => files.click(), people: () => crowd.filter((p, i) => i !== slot || !blank()), on: ME, colour: p => tint(p), follow, who: () => (people.length ? edits.me.name || 'Somebody new' : ''), trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (!stopsNow().length) { swap(turns[0].id); rebuild(); } if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
 $('simple').onclick = () => {
   change(e => { e.plain = !e.plain || undefined; });
   if (!edits.plain && !player.satellite()) setTimeout(() => { if (!edits.plain && !player.satellite()) toast('The satellite pictures are not coming through, so this is the simple map. Check the connection.', 9000); }, 5000);

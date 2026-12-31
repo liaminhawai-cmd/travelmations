@@ -243,3 +243,13 @@ describe('several people at once', () => {
     expect(() => unpack('<html></html>')).toThrow();
   });
 });
+
+describe('a colour each', () => {
+  it('keeps what was chosen and shares out the rest without repeats', async () => {
+    const { COLOURS, coloursOf, hue } = await import('../app/src/faces');
+    const got = coloursOf([{}, { colour: COLOURS[0] }, {}, {}]);
+    expect(got[1]).toBe(COLOURS[0]); expect(new Set(got).size).toBe(4);
+    expect(new Set(coloursOf(Array.from({ length: 10 }, () => ({})))).size).toBe(10);
+    expect(['#3d9bff', '#ff4b33', '#3ecf6b', '#ffd02e'].sort((a, b) => hue(a) - hue(b))).toEqual(['#ff4b33', '#ffd02e', '#3ecf6b', '#3d9bff']);
+  });
+});

@@ -2,6 +2,7 @@ import { DAY } from './dates';
 import { km } from './geo';
 import { blur, lifeOf, renamed, short, type Person } from './people';
 import { fold } from './places';
+import { NAMED } from './faces';
 import { MODES } from './transport';
 import type { Edits, Home, Mode, Photo, Size, Stay } from './types';
 
@@ -9,7 +10,7 @@ type Life = Person['life'];
 /** Every detail that can be changed, by name, so two copies can be compared one detail at a time. */
 type Parts = Map<string, any>;
 const TABLES = [['pick', 'pick'], ['size', 'size'], ['stop', 'stops'], ['leg', 'legs'], ['join', 'joins']] as const;
-const PLAIN = ['title', 'from', 'to', 'target', 'reach', 'script'] as const, OF_ME = ['name', 'face', 'lead', 'died', 'born'] as const;
+const PLAIN = ['title', 'from', 'to', 'target', 'reach', 'script'] as const, OF_ME = ['name', 'face', 'colour', 'lead', 'died', 'born'] as const;
 /** Written before details were dated: all that is known is when the copy last changed. */
 export const FLOOR = '*';
 const MOST = 12;
@@ -81,6 +82,7 @@ function describe(k: string, v: any, lives: Life[]): string {
   if (k.startsWith('stop:')) return [v.name, v.include === false && 'left out'].filter(Boolean).join(', ') || 'As it was';
   if (k === 'born') return when(v.born, v.bornAs ?? 'day');
   if (k === 'me.born' || k === 'me.died') return when(v, 'year');
+  if (k === 'me.colour') return NAMED[v] ?? v;
   if (k === 'script') return `${v.length} places`;
   return k === 'me.face' ? 'This face' : String(v);
 }
@@ -88,7 +90,7 @@ function called(k: string, lives: Life[]): string {
   const id = k.slice(k.indexOf(':') + 1), place = () => lives.flatMap(e => [...(e.script ?? []).filter(s => s.id === id).map(s => `${s.name}, ${s.year}`), ...(e.stays ?? []).filter(s => s.id === id).map(s => s.label)])[0] ?? 'one of the places';
   if (k.startsWith('leg:')) return `How they got to ${place()}`;
   if (k.startsWith('stop:')) return `The name of ${place()}`;
-  return k.startsWith('home:') ? 'A home' : k.startsWith('stay:') ? 'A trip' : ({ title: 'The title', born: 'Born', 'me.born': 'Born', 'me.died': 'Died', 'me.name': 'Name', 'me.face': 'Face', 'me.lead': 'Gets a turn on camera', homes: 'Homes', script: 'The written journey' } as Record<string, string>)[k] ?? k;
+  return k.startsWith('home:') ? 'A home' : k.startsWith('stay:') ? 'A trip' : ({ title: 'The title', born: 'Born', 'me.born': 'Born', 'me.died': 'Died', 'me.name': 'Name', 'me.face': 'Face', 'me.colour': 'Colour', 'me.lead': 'Gets a turn on camera', homes: 'Homes', script: 'The written journey' } as Record<string, string>)[k] ?? k;
 }
 
 const last = (l: number[]) => (l.length ? Math.max(...l) : 0);
