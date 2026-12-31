@@ -19,21 +19,26 @@ export interface Made { blob: Blob; name: string }
 const fileName = (title: string, ext: string) => (title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Trip') + '.' + ext;
 
 /** What to play and how to cut to it. */
-export interface Look extends Style { /** Everyone on the map. */ everyone: Cast[]; watch?: Watch; /** Whose story, when it stays on one person. */ who?: string; speed: number; plain: boolean; songs: Song[]; plan: Plan; music?: Music }
+export interface Look extends Style { /** Everyone on the map. */ everyone: Cast[]; watch?: Watch; /** Whose story, when it stays on one person. */ who?: string; speed: number; plain: boolean; songs: Song[]; plan: Plan; music?: Music; /** For those with songs of their own. */ own?: Own }
+export type Own = Record<string, { plan: Plan; music?: Music }>;
+/** One list of songs over one stretch of time, `skip` seconds into it. */
+interface Part { plan: Plan; from: number; to: number; skip: number }
 
 /** The playlist as one stretch of sound, going round to fill the time and fading out at the end. */
-async function mixdown(songs: Song[], { order, back }: Plan, seconds: number, fade: boolean): Promise<AudioBuffer> {
+async function mixdown(songs: Song[], parts: Part[], seconds: number, fade: boolean): Promise<AudioBuffer> {
   const rate = 48000, ctx = new OfflineAudioContext(2, Math.ceil(seconds * rate), rate), out = ctx.createGain();
   out.connect(ctx.destination);
   if (fade) { out.gain.setValueAtTime(1, Math.max(0, seconds - 2.5)); out.gain.linearRampToValueAtTime(0, seconds); }
   const decoded = new Map<Song, AudioBuffer>();
-  for (let t = 0, i = 0; t < seconds; i++) {
+  for (const { plan: { order, back }, from, to, skip } of parts) for (let t = from - skip, i = 0; t < to && order.length; i++) {
     if (i === order.length) { if (back === null) break; i = back; }
     const s = songs[order[i]];
+    const long = Math.max(1, s.duration);
+    if (t + long <= from) { t += long; continue; }
     if (!decoded.has(s)) decoded.set(s, await ctx.decodeAudioData(await s.blob.arrayBuffer()));
     const n = ctx.createBufferSource();
-    n.buffer = decoded.get(s)!; n.connect(out); n.start(t);
-    t += Math.max(1, s.duration);
+    n.buffer = decoded.get(s)!; n.connect(out); n.start(Math.max(t, from), Math.max(0, from - t)); if (to < seconds) n.stop(to);
+    t += long;
   }
   return ctx.startRendering();
 }
@@ -45,10 +50,16 @@ function slice(b: AudioBuffer, from: number, to: number) {
 
 /** Every run in order, each cut to wherever the songs have got to by then. */
 export function schedule(o: Look) {
-  const leads = showing(o.everyone, o.watch, o.who), list: { p: Cast; tl: Timeline; from: number }[] = [];
-  let at = 0;
-  for (const p of leads) { const tl = buildTimeline(p.stops, o.music && { ...o.music, offset: o.music.score ? onward(o.music.score, at) : at }, o); list.push({ p, tl, from: at }); at += tl.dur / o.speed; }
-  return { runs: list, seconds: at };
+  const leads = showing(o.everyone, o.watch, o.who), list: { p: Cast; tl: Timeline; from: number }[] = [], parts: Part[] = [];
+  // The shared songs wait while somebody’s own are on.
+  let at = 0, heard = 0;
+  for (const p of leads) {
+    const own = o.own?.[p.id], { plan, music } = own ?? o, skip = own ? 0 : heard, tl = buildTimeline(p.stops, music && { ...music, offset: music.score ? onward(music.score, skip) : skip }, o), long = tl.dur / o.speed, last = parts.at(-1);
+    list.push({ p, tl, from: at });
+    if (last && last.plan === plan) last.to = at + long; else parts.push({ plan, from: at, to: at + long, skip });
+    at += long; if (!own) heard += long;
+  }
+  return { runs: list, seconds: at, parts };
 }
 /** One person's journey keeps its own name. Together, they go by who is in it. */
 export function nameOf(o: Pick<Look, 'everyone' | 'watch' | 'who'>) {
@@ -77,7 +88,7 @@ export async function makeVideo(o: Look & { quality: Quality; shape: Shape }, pr
     if (o.songs.length) {
       const kind = mp4 ? await getFirstEncodableAudioCodec(['aac', 'mp3', 'opus']) : await getFirstEncodableAudioCodec(['opus', 'vorbis']);
       if (!kind) throw new Error('This browser cannot put sound in a video. Remove the music, or export a web page instead.');
-      sound = { source: new AudioBufferSource({ codec: kind, bitrate: SOUND_RATE }), buffer: await mixdown(o.songs, o.plan, seconds, true), at: 0 };
+      sound = { source: new AudioBufferSource({ codec: kind, bitrate: SOUND_RATE }), buffer: await mixdown(o.songs, plot.parts, seconds, true), at: 0 };
       output.addAudioTrack(sound.source);
     }
     await output.start();
@@ -120,7 +131,7 @@ async function squeeze(s: Song): Promise<Blob> {
   const target = new BufferTarget(), output = new Output({ format: mp4 ? new Mp4OutputFormat() : new WebMOutputFormat(), target }), source = new AudioBufferSource({ codec, bitrate: SOUND_RATE });
   output.addAudioTrack(source);
   await output.start();
-  await source.add(await mixdown([s], { order: [0], back: null }, s.duration, false));
+  await source.add(await mixdown([s], [{ plan: { order: [0], back: null }, from: 0, to: s.duration, skip: 0 }], s.duration, false));
   await output.finalize();
   return new Blob([target.buffer!], { type: mp4 ? 'audio/mp4' : 'audio/webm' });
 }
@@ -163,7 +174,7 @@ export async function makePage(o: Look, progress: Progress, signal: AbortSignal)
   const packed: Packed = {
     areas,
     title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, watch: o.watch, who: o.who, files,
-    songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), plan: o.plan, music: o.music && { ...o.music, offset: 0 },
+    songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), plan: o.plan, music: o.music && { ...o.music, offset: 0 }, own: o.own,
     people: o.everyone.map((p, i, l) => pack({ ...p, colour: coloursOf(l)[i] }, x => (files[names.get(x)!] ? names.get(x) : undefined), o.watch === 'all' || leads.includes(p))),
   };
   const script = await text('./assets/viewer.js'), esc = title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);

@@ -12,7 +12,7 @@ import { blobOf as blob, onward, titleOf, type Cast, type PackedPerson } from '.
 
 export interface Packed {
   title: string; speed: number; plain: boolean; unfold?: boolean; quick?: boolean; tune?: Tune; watch?: Watch; who?: string;
-  songs: { file: string; duration: number }[]; plan: Plan; music?: Music;
+  songs: { file: string; duration: number }[]; plan: Plan; music?: Music; own?: Record<string, { plan: Plan; music?: Music }>;
   /** Pictures, songs and map tiles by name, as data: addresses. */
   files: Record<string, string>;
   /** Outlines of the states and towns visited. */
@@ -33,22 +33,28 @@ let turn = 0;
 
 const player = new Player(document.querySelector('canvas')!);
 player.plain = trip.plain; player.speed = trip.speed; player.loop = true;
+const songsOf = (p: Cast) => trip.own?.[p.id] ?? trip;
 /** One person's run, with the songs wherever they have got to. */
 function run(offset: number) {
-  const p = turns[turn];
-  player.set(p.stops, buildTimeline(p.stops, trip.music && { ...trip.music, offset }, trip), titleOf(p, titled), everyone, everyone.indexOf(p));
+  const p = turns[turn], { music } = songsOf(p);
+  player.set(p.stops, buildTimeline(p.stops, music && { ...music, offset }, trip), titleOf(p, titled), everyone, everyone.indexOf(p));
 }
 player.onLap = () => { turn = (turn + 1) % turns.length; run(0); };
 run(0);
 if (trip.songs.length) {
   const sound = new Soundtrack(), button = document.getElementById('sound')!;
-  sound.set(trip.songs.map(s => ({ blob: blob(trip.files[s.file]), duration: s.duration })), trip.plan);
+  sound.set(trip.songs.map(s => ({ blob: blob(trip.files[s.file]), duration: s.duration })), songsOf(turns[0]).plan);
   player.sound = sound;
+  let left = 0;
   // The songs carry on from one person to the next and round the loop, and each run is cut to wherever they have got to.
   player.onLap = () => {
-    const now = sound.offset + player.tl.dur / trip.speed;
+    const was = songsOf(turns[turn]);
+    let now = sound.offset + player.tl.dur / trip.speed;
     turn = (turn + 1) % turns.length;
-    sound.offset = !turn && trip.plan.back === null ? 0 : trip.music ? onward(trip.music.score, now) : now;
+    const next = songsOf(turns[turn]);
+    // Somebody's own songs start at the beginning. The shared ones pick up where they left off.
+    if (next !== was) { if (was === trip) left = now; now = next === trip ? left : 0; sound.arrange(next.plan); sound.moved = true; }
+    sound.offset = !turn && next.plan.back === null ? 0 : next.music ? onward(next.music.score, now) : now;
     if (!sound.offset) sound.moved = true;
     run(sound.offset);
   };

@@ -47,6 +47,8 @@ export class Soundtrack {
   }
   /** How far through the songs it is, if it has begun. */
   get reached() { return this.i < 0 ? null : this.starts[this.i] + this.el.currentTime; }
+  /** How long once round the songs takes from here, or 0 if they do not go round. */
+  round(from: number) { return this.back === null || from < this.back ? 0 : this.length - this.back; }
   /** Where a time falls in the songs, going round if they do. */
   at(t: number) { return inSongs({ length: this.length, back: this.back }, t); }
   private cue(i: number, at: number) {
@@ -68,6 +70,7 @@ export class Soundtrack {
    * for the picture to drift towards, or null when it has just been cued.
    */
   follow(seconds: number, fade = 1): number | null {
+    if (!this.on) this.hold();
     if (!this.on || this.blocked) return null;
     this.el.volume = Math.max(0, Math.min(1, this.volume * fade));
     const at = this.at(seconds + this.offset);

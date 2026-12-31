@@ -20,7 +20,7 @@ import { MODES, vehicleIcon } from './transport';
 import { PLACES, samplePhotos } from './sample';
 import { buildTimeline, findPhoto, segAt, settled, type Music, type Timeline } from './timeline';
 import { borrowPlaces, buildTrip, showCount, type Trip } from './trip';
-import { AUDIO, DEFAULT_SYNC, drawMusic, planOf, readSong, scoreOf, type Song } from './music';
+import { AUDIO, DEFAULT_SYNC, drawMusic, ownSongs, planOf, readSong, scoreOf, type Song } from './music';
 import { NORMAL, drawTune, type Tune } from './tune';
 import { askClashes, askPlaces, askSame, askWho, drawCast, faceEl } from './cast';
 import { coloursOf } from './faces';
@@ -98,8 +98,29 @@ function progress(text: string, k: number) { $('work-text').textContent = text; 
 const openMissing = () => groupMissing(photos).filter(g => !g.photos.every(p => skipped.has(p.id)));
 const missingCount = () => photos.filter(p => p.lat === null || p.t === null).length;
 
+/** Who the music is for just now: whoever the camera is on, or nobody in particular. */
+const ear = () => (clan ? null : ME());
+/** The songs, in the same order. One given to somebody no longer here is anybody’s again. */
+const shared = () => { const here = new Set(list().map(p => p.life.me.id)); return songs.map(s => (s.who && !here.has(s.who) ? { ...s, who: undefined } : s)); };
+const planNow = () => planOf(shared(), edits.playout, ear());
+/** Whose songs are on, '' for the shared ones, and how far through those they had got when somebody’s own came on. */
+let tuned = '', left = 0;
+/** Where in the songs to begin, when they have just changed. */
+let cue: number | null = null;
+function fromTheTop() { sound.offset = 0; sound.moved = true; left = 0; }
+/** Puts on the songs of whoever the camera is on. Their own start at the beginning, and the shared ones pick up where they left off. */
+function tuneIn() {
+  const to = ownSongs(shared(), ear()) ? ME() : '';
+  if (to !== tuned) { if (!tuned) left = sound.reached ?? 0; cue = to ? 0 : left; tuned = to; sound.moved = true; }
+  sound.arrange(planNow());
+}
+/** All of it, for an export: the shared songs, and those of each person who has their own. */
+function toPlay() {
+  const all = shared(), like = (who: string | null) => { const plan = planOf(all, edits.playout, who); return { plan, music: plan.order.length ? { score: scoreOf(all, edits.playout, who), sync: edits.sync ?? DEFAULT_SYNC, speed: edits.speed ?? 1, offset: 0 } : undefined }; };
+  return { ...like(clan ? null : ' '), own: Object.fromEntries(clan ? [] : crowd.filter(p => ownSongs(all, p.id)).map(p => [p.id, like(p.id)])) };
+}
 /** The music, as the timeline wants it. */
-const cut = (offset = sound.offset): Music | undefined => (songs.length ? { score: scoreOf(songs, edits.playout), sync: edits.sync ?? DEFAULT_SYNC, speed: edits.speed ?? 1, offset } : undefined);
+const cut = (offset = sound.offset): Music | undefined => (planNow().order.length ? { score: scoreOf(shared(), edits.playout, ear()), sync: edits.sync ?? DEFAULT_SYNC, speed: edits.speed ?? 1, offset } : undefined);
 /** After the pace changes, the moment that shows what was showing. */
 function samePlace(a: Timeline, b: Timeline, t: number) {
   const s = segAt(a, t), flat = (x: Timeline) => x.segs.filter(o => o.kind !== 'unfold'), from = flat(a), to = flat(b)[s.kind === 'unfold' ? from.findLastIndex(o => o.t0 < s.t0) : from.indexOf(s)];
@@ -112,13 +133,16 @@ function samePlace(a: Timeline, b: Timeline, t: number) {
  */
 function refit(to: (old: Timeline, tl: Timeline) => number, reached = sound.offset + player.time / player.speed): { tl: Timeline; at: number } {
   const old = player.tl, speed = edits.speed ?? 1, make = () => { const tl = buildTimeline(onStage(), cut(), edits); return { tl, at: to(old, tl) }; };
-  if (!songs.length || !old.dur || player.mode !== 'trip' || player.time < 0.05) return make();
+  const first = cue; cue = null;
+  if (first !== null) sound.offset = first;
+  if (!sound.on || !old.dur || player.mode !== 'trip' || player.time < 0.05) return make();
   // Going round for ever, any lap will do. Otherwise the start of the trip may fall before the song's.
-  const due = sound.at(reached) ?? reached, heard = sound.reached, live = heard !== null && !sound.moved, pos = live ? heard : due;
+  const due = sound.at(reached) ?? reached, heard = sound.reached, live = heard !== null && !sound.moved, pos = first ?? (live ? heard : due);
   let best = { ...make(), offset: sound.offset }, miss = Infinity;
   for (let i = 0, offset = sound.offset; i < 7 && miss > 0.02; i++) {
     sound.offset = offset;
-    const m = make(), off = pos - (offset + m.at / speed);
+    // Far enough round the songs that they had started by the beginning, or going back would find silence.
+    const m = make(), need = m.at / speed, round = sound.round(pos), off = pos + (round && need > pos ? Math.ceil((need - pos) / round) * round : 0) - (offset + need);
     if (Math.abs(off) < miss) { miss = Math.abs(off); best = { ...m, offset }; }
     offset += off;
   }
@@ -126,18 +150,21 @@ function refit(to: (old: Timeline, tl: Timeline) => number, reached = sound.offs
   return best;
 }
 let routing: Promise<void> | null = null;
+/** The date to land on when somebody else’s run comes up (their beginning if it is before that, their last place if after), or null to stay in the same place. */
+let arrive: number | null = null;
 function rebuild() {
   const seg = player.mode === 'trip' && player.tl.dur ? segAt(player.tl, player.time) : null;
   const anchor = player.selected ?? (seg?.kind === 'stop' ? seg.spreads.find(s => player.time < s.t0 + s.dur)?.items[0]?.photo.id : undefined);
   const wasPlaying = player.playing;
   trip = buildTrip(photos, edits, lap);
   player.plain = !!edits.plain; $('simple').setAttribute('aria-pressed', String(!!edits.plain)); $('unfold').setAttribute('aria-pressed', String(!!edits.unfold));
-  sound.arrange(planOf(songs, edits.playout)); sound.volume = edits.volume ?? 0.8; drawTune($('tune'), tuning);
+  sound.volume = edits.volume ?? 0.8; drawTune($('tune'), tuning);
   sharpen();
   const all = crowd = list().map((p, i) => (i === slot ? castOf(p, trip) : cast(p))), was = trip;
   const it = all[slot], watch = edits.watch ?? 'turns', can = all.filter(p => p.stops.length).length > 1;
   clan = watch === 'all' && can ? showing(all, 'all')[0] : null;
   turns = watch === 'one' && it.stops.length ? [it] : runs(all);
+  tuneIn();
   const i = turns.indexOf(it), many = all.filter(p => p.stops.length).length > 1;
   // Someone in the background can still be looked at on their own. Nobody comes after them.
   player.next = !!clan || (i >= 0 && many);
@@ -146,12 +173,13 @@ function rebuild() {
   routing = jobs.length ? Promise.all(jobs).then(() => {}) : null;
   routing?.then(() => { if (trip !== was) return; routing = null; player.reroute(); if (($('route') as HTMLDialogElement).open) showRoute(true); });
   const old = player.tl, from = player.time;
-  const { tl, at } = refit((old, tl) => { const t = anchor ? findPhoto(tl, anchor) : null; return t !== null && !wasPlaying ? t : seg && old.dur ? samePlace(old, tl, from) : from; });
+  const date = arrive;
+  const { tl, at } = refit((old, tl) => { if (date !== null) { const t = timeAt(clockOf(onStage(), tl), date); return t === Infinity ? tl.segs.findLast(s => s.kind === 'stop')?.t0 ?? 0 : Math.max(0.01, t); } const t = anchor ? findPhoto(tl, anchor) : null; return t !== null && !wasPlaying ? t : seg && old.dur ? samePlace(old, tl, from) : from; });
   player.mode = 'trip'; player.speed = edits.speed ?? 1;
   if (clan) player.set(clan.stops, tl, clan.title, all); else player.set(stopsNow(), tl, titleOf(it, many), all, slot);
   drawTurns();
   const t = anchor ? findPhoto(tl, anchor) : null;
-  if (seg && old.dur) player.time = at;
+  if (date !== null) { player.look = { lat: 0, lon: 0, z: 1 }; player.time = at; } else if (seg && old.dur) player.time = at;
   if (anchor && player.selected && t === null) player.selected = null;
   drawTrack(); editor.render(); tick(); tools();
   const n = missingCount();
@@ -628,16 +656,16 @@ player.onStart = over => {
   // Playing it all again goes back to the first person.
   const it = now()!, first = !clan && over && turns.includes(it) && it !== turns[0];
   if (first) swap(turns[0].id);
-  if (first || (sound.offset && (over || it === turns[0] || !turns.includes(it)))) { sound.offset = 0; sound.moved = true; if (first) rebuild(); else retime(); }
+  if (first || (sound.offset && (over || it === turns[0] || !turns.includes(it)))) { fromTheTop(); if (first) rebuild(); else retime(); }
 };
 /** Other songs after this one, or the same ones another number of times. What is playing plays on. */
 function replan(was = sound.reached) {
-  store.saveSongs(songs); sound.arrange(planOf(songs, edits.playout));
+  store.saveSongs(songs); sound.arrange(planNow());
   const now = sound.reached;
   if (was !== null && now !== null) sound.offset += now - was;
   retime(); drawMusic($('music'), tuner);
 }
-function newSongs() { const { offset } = sound; sound.set(songs, planOf(songs, edits.playout)); if (songs.length) sound.offset = offset; store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); }
+function newSongs() { const { offset } = sound; sound.set(songs, planNow()); if (songs.length) sound.offset = offset; store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); }
 const tuner = {
   songs: () => songs, sync: () => edits.sync ?? DEFAULT_SYNC, volume: () => sound.volume, busy: () => listening,
   pick: () => $('songs').click(),
@@ -650,6 +678,8 @@ const tuner = {
     if (songs.length === 1) { edits.playout = n ? true : undefined; s.plays = n || undefined; save(); } else s.plays = n;
     replan();
   },
+  people: () => (player.mode === 'trip' ? crowd.filter(p => p.stops.length).map(p => ({ id: p.id, name: p.name || 'Somebody' })) : []),
+  give: (s: Song, to: string) => { s.who = to || undefined; store.saveSongs(songs); rebuild(); drawMusic($('music'), tuner); },
   setStop: (on: boolean) => { edits.playout = on || undefined; save(); replan(); },
   setVolume: (v: number) => { sound.volume = v; edits.volume = v; save(); },
   close: () => { music(false); $('tunes').focus(); },
@@ -672,16 +702,18 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) sound
 
 // ---------- other people ----------
 const KIN = /\.(html?|csv)$/i;
+/** Changes whose run is on, carrying on from the same date with the song left playing. */
+function sameDate(turn: () => void) {
+  const playing = player.playing;
+  arrive = player.time > 0.05 ? dateAt(clockOf(onStage(), player.tl), player.time) : -Infinity;
+  try { turn(); } finally { arrive = null; }
+  if (playing) player.play();
+}
 /** Moves the camera to somebody else, at the same date if they were about then. */
 function follow(id: string) {
   const old = now();
   if (!old || id === ME() || !list().some(p => p.life.me.id === id)) return;
-  const date = player.time > 0.05 ? dateAt(clockOf(onStage(), player.tl), player.time) : -Infinity, playing = player.playing;
-  swap(id); player.time = 0; sound.moved = true;
-  rebuild();
-  const t = timeAt(clockOf(onStage(), player.tl), date);
-  player.seek(Number.isFinite(t) ? t : 0);
-  if (playing) player.play();
+  sameDate(() => { swap(id); rebuild(); });
 }
 /** A face for each person with a run of their own, and for whoever is on screen. */
 function drawTurns() {
@@ -713,12 +745,10 @@ function dropPerson(id: string) {
 }
 /** Changes what the camera does, carrying on from the same date. */
 function setWatch(w: Watch) {
-  const date = player.time > 0.05 ? dateAt(clockOf(onStage(), player.tl), player.time) : -Infinity, playing = player.playing;
-  change(e => { e.watch = w === 'turns' ? undefined : w; });
-  if (w === 'turns' && !turns.includes(now()!) && turns[0]) { swap(turns[0].id); rebuild(); }
-  const t = timeAt(clockOf(onStage(), player.tl), date);
-  player.seek(Number.isFinite(t) ? t : 0);
-  if (playing) player.play();
+  sameDate(() => {
+    change(e => { e.watch = w === 'turns' ? undefined : w; });
+    if (w === 'turns' && !turns.includes(now()!) && turns[0]) { swap(turns[0].id); rebuild(); }
+  });
   // That takes at least two of them, so straight to where they are ticked.
   if (w === 'turns' && turns.length < 2 && !($('kin') as HTMLDialogElement).open) { kin(); toast(`Only ${turns[0]?.name || 'one person'} has a turn so far. Tick who else gets one.`); }
 }
@@ -746,7 +776,7 @@ function showKin() {
     remove: id => { dropPerson(id); showKin(); },
     bring: () => bring.click(),
     close: () => { dialog.close(); if (player.mode === 'trip' && !stopsNow().length && turns.length) { swap(turns[0].id); rebuild(); } if (resumeAfterKin) player.play(); },
-    start: () => { dialog.close(); if (turns.length) { swap(turns[0].id); sound.offset = 0; sound.moved = true; player.time = 0; rebuild(); begin(); } },
+    start: () => { dialog.close(); if (turns.length) { swap(turns[0].id); fromTheTop(); player.time = 0; rebuild(); begin(); } },
   });
 }
 /** Nobody yet: what is on screen before anything has been added. */
@@ -886,7 +916,7 @@ $('missing').onclick = () => fixMissing(() => {});
 $('full').onclick = () => saver(!saving);
 $('export').onclick = async () => { player.pause(); music(false); feel(false); await routing; await Promise.all((clan ? crowd : turns).map(p => plot(p.stops)));
   const all = crowd.filter(p => p.stops.length);
-  askExport($('out') as HTMLDialogElement, { everyone: all, watch: edits.watch, who: ME(), me: now(), named: name => change(e => { e.me!.name = name || undefined; }), speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, plan: planOf(songs, edits.playout), music: cut(0) }); };
+  askExport($('out') as HTMLDialogElement, { everyone: all, watch: edits.watch, who: ME(), me: now(), named: name => change(e => { e.me!.name = name || undefined; }), speed: player.speed, plain: player.plain, unfold: edits.unfold, quick: edits.quick, tune: edits.tune, songs, ...toPlay() }); };
 let going = false;
 $('way').onclick = () => { going = player.playing; music(false); feel(false); editing(false); player.pause(); tools(); showRoute(); };
 function showRoute(listOnly = false) { drawRoute($('route') as HTMLDialogElement, { bring: () => files.click(), people: () => crowd.filter((p, i) => i !== slot || !blank()), on: ME, colour: p => tint(p), follow, who: () => (people.length ? edits.me.name || 'Somebody new' : ''), trip: () => trip, edits: () => edits, change, undo: () => { undos.pop()?.(); save(); rebuild(); }, canUndo: () => undos.length > 0, close: () => { ($('route') as HTMLDialogElement).close(); if (!turns.length) return view('home'); if (!stopsNow().length) { swap(turns[0].id); rebuild(); } if (going) { if (player.time >= player.tl.dur) player.time = 0; player.play(); } tools(); } }, listOnly); }
@@ -943,7 +973,7 @@ function saver(on: boolean) {
     lock?.release(); lock = null;
     if (document.fullscreenElement) document.exitFullscreen();
     document.body.classList.remove('quiet'); measure();
-    if (lap) { lap = 0; sound.offset = 0; sound.moved = true; player.pause(); rebuild(); }
+    if (lap) { lap = 0; fromTheTop(); player.pause(); rebuild(); }
   }
   $('full').textContent = on ? 'Exit screensaver' : 'Screensaver';
 }
@@ -953,8 +983,8 @@ player.onLap = () => {
   if (!to && saving) lap++;
   // The song carries on, and the next run is cut to wherever it has got to.
   // Songs set to play so many times start over once everyone has had a turn.
-  if (songs.length) { const at = sound.offset + player.tl.dur / player.speed; sound.offset = !to && planOf(songs, edits.playout).back === null ? 0 : onward(scoreOf(songs, edits.playout), at); }
-  if (!to && songs.length && !sound.offset) sound.moved = true;
+  if (sound.on) { const at = sound.offset + player.tl.dur / player.speed; sound.offset = !to && planNow().back === null ? 0 : onward(scoreOf(shared(), edits.playout, ear()), at); }
+  if (!to && sound.on && !sound.offset) sound.moved = true;
   if (!clan && turns[to]) swap(turns[to].id);
   player.time = 0; player.selected = null;
   rebuild();

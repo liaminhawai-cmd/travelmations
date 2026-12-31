@@ -11,7 +11,7 @@ Everything runs in the browser. Photos are never uploaded, the globe imagery shi
 - **A life, not just a trip.** The Timeline view takes a start date, every home and when, and trips typed by hand, none of which need photos.
 - **Home** is the town that keeps turning up month after month, so trips start and end there even if nothing was photographed in between. Moves are detected, and the Route view sets where home was and when.
 - **Feel** has one slider from peaceful to punchy, and separate ones for zooming in, zooming out, travel, movement, time on photos and how hard it follows the music.
-- **Songs** can each play once, several times or without end. Changing the speed or feel never touches the song that is playing, only which beats things land on.
+- **Songs** can each play once, several times or without end. Changing the speed or feel never touches the song that is playing, only which beats things land on. Nor does switching between people. With more than one person, a song can also be set to play for one of them only: it starts from the top when the camera goes to them, and the shared songs pick up where they left off afterwards.
 - **Simple map** swaps satellite ground for flat colours. **Unfold** lays the globe out flat after every ten years and at the end.
 - **A private journey** can sit in `earth/private.bin`, encrypted (Argon2id and AES-GCM) and opened with a name and password. `scripts/seal.mjs` makes one. Never commit the journey itself, the name or the password.
 - **Where you have been** lights up at three scales: the country a little, the state or province more, the town most. Going over land lights every state, country and town on the way too. Flying does not. Outlines are Natural Earth's, packed by `scripts/build-areas.py`.

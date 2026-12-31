@@ -96,3 +96,19 @@ describe('how many times songs play', () => {
     expect(inSongs(scoreOf([s(1)], true), 21)).toBeNull();
   });
 });
+
+describe('songs that belong to somebody', () => {
+  const s = (who?: string, plays?: number) => ({ name: '', duration: 10, bpm: 120, beats: [], blob: null as unknown as Blob, feel: 1, who, plays }) as Song;
+  it('play for them alone, and the rest get the shared ones', () => {
+    const all = [s(), s('a'), s(), s('a')];
+    expect(planOf(all, false, 'a')).toEqual({ order: [1, 3], back: 0 });
+    expect(planOf(all, false, 'b')).toEqual({ order: [0, 2], back: 0 });
+    expect(planOf(all, false, null)).toEqual({ order: [0, 2], back: 0 });
+    expect(scoreOf(all, false, 'a').length).toBe(20);
+  });
+  it('leave silence for the others when none are shared, unless nobody in particular is on', () => {
+    expect(planOf([s('a')], false, 'b').order).toEqual([]);
+    expect(planOf([s('a')], false, null).order).toEqual([0]);
+    expect(planOf([s(), s('a', 1)], false, 'a')).toEqual({ order: [1], back: null });
+  });
+});
