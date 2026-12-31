@@ -1,5 +1,5 @@
 import { DAY, roughDate } from './dates';
-import { moveIn, newId, type When } from './home';
+import { moveIn, type When } from './home';
 import { countries, countryName, fold, mainTown, placeLabel, search, type Place } from './places';
 import type { Person } from './people';
 import type { Edits, Precision, Stay } from './types';
@@ -130,13 +130,17 @@ export function peopleFrom(s: Sheet, at: Map<string, Spot | undefined>): Person[
       const a = roughDate(r.when!.year, r.when!.month, r.when!.day), b = r.until ? roughDate(r.until.year, r.until.month, r.until.day) : a, n = same.get(a.wall) ?? 0;
       same.set(a.wall, n + 1);
       const from = a.wall + n * (a.precision === 'year' ? 12 : 3) * DAY;
-      stays.push({ id: newId(), lat: p.lat, lon: p.lon, label: p.label, from, to: Math.max(from, b.wall), precision: a.precision as Precision });
+      stays.push({ id: '', lat: p.lat, lon: p.lon, label: p.label, from, to: Math.max(from, b.wall), precision: a.precision as Precision });
     }
+    // The same row makes the same id next time, so a corrected sheet corrects what the first one said.
+    const seen = new Map<string, number>(), told = (name: string, t: number | null) => { const k = `sh:${fold(name)}:${t === null ? '' : new Date(t).getUTCFullYear()}`, n = seen.get(k) ?? 0; seen.set(k, n + 1); return n ? `${k}:${n}` : k; };
+    for (const h of life.homes!) h.id = told(h.name, h.from);
+    for (const x of stays) x.id = told(x.label, x.from);
     if (stays.length) life.stays = stays;
     if (!life.homes!.length) delete life.homes;
     if (!life.homes && !stays.length) return [];
     const d = death?.when;
     const died = d ? Date.UTC(d.year, d.month ?? 12, d.month && d.day ? d.day - new Date(Date.UTC(d.year, d.month, 0)).getUTCDate() : 0) : undefined;
-    return [{ life: { ...life, me: { id: 'sheet:' + key, name: rows[0].person, died, lead: false, changed: Date.now() } }, photos: [] }];
+    return [{ life: { ...life, me: { id: 'sheet:' + key, name: rows[0].person, died, lead: false, changed: Date.now(), at: {} } }, photos: [] }];
   });
 }

@@ -35,10 +35,13 @@ Add songs with the Music button, or drop audio files on the page. The beat is fo
 
 ## Several people
 
-The People button puts more than one journey on the same globe. Everyone moves by the same calendar as a small face, and the camera follows whoever is ticked. Tick several and each gets a run of their own, oldest first, with the others in the background.
+The People button puts more than one journey on the same globe. Everyone moves by the same calendar as a small face.
+
+- **What the camera does** is picked beside Play. It stays on one person, takes turns (each ticked person’s whole story, oldest first, round and round, with the rest in the background), or follows everyone: one story of the whole family, going wherever anybody goes. Exports do the same.
+- **Side by side** in the Timeline gives each person a column, going down through the years. The faces above it switch between people.
 
 - **Everybody can be edited** by whoever has the page open: homes, trips, photos, faces and dates. People can be added by hand, from a file or from a spreadsheet.
-- **Sharing a file:** the exported web page holds everybody in it, ready to carry on with. Anyone can add it to their own copy of the site, change or add to any of it, and send theirs back. Of two copies of a person the newer is kept, with the photos from both. Two separate write-ups of one person are put together.
+- **Sharing a file:** the exported web page holds everybody in it, ready to carry on with. Anyone can add it to their own copy of the site, change or add to any of it, and send theirs back. Copies are put together one detail at a time, with the photos from both. What only one side changed comes across by itself. What both changed differently is listed to choose from, one by one or all at once, and nothing changes until that is done. Two separate write-ups of one person are put together.
 - **The family sheet** is a CSV with a row for each home or trip. One sheet can hold a whole family. Leaving dates are not needed, a year is enough for any date, and places that could be more than one town are checked when it is added.
 - **Travelling together:** people who go from one place to another within a few days of each other share the vehicle.
 

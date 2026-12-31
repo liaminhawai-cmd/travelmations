@@ -7,7 +7,7 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60))
 const mb = (n: number) => (n < 1 ? 'under 1 MB' : `about ${Math.round(n)} MB`);
 
 export function askExport(dialog: HTMLDialogElement, o: Look & { /** Keeps the name given here. */ named(name: string): void; me?: Cast }) {
-  const { seconds, runs: turns } = schedule(o), shown = shownCount(turns.map(r => r.p)), others = o.everyone.length > 1;
+  const { seconds, runs: turns } = schedule(o), shown = shownCount(turns.map(r => r.p)), all = o.watch === 'all' && o.everyone.length > 1, others = o.everyone.length > 1;
   const stop = new AbortController();
   dialog.oncancel = () => stop.abort();
   const close = () => { stop.abort(); dialog.close(); };
@@ -16,7 +16,7 @@ export function askExport(dialog: HTMLDialogElement, o: Look & { /** Keeps the n
   const yours = h('input', { id: 'out-name', type: 'text', value: o.me?.name ?? '', autocomplete: 'given-name', placeholder: 'Leave empty if you like' });
   const form = h('form', { method: 'dialog', onsubmit: (e: Event) => { e.preventDefault(); if (o.me && yours.isConnected && yours.value.trim() !== o.me.name) { o.me.name = yours.value.trim(); o.named(o.me.name); } run((form.elements.namedItem('kind') as RadioNodeList).value); } },
     h('h2', { id: 'out-title' }, 'Export'),
-    h('p', { className: 'note' }, `Runs ${clock(seconds)} at ${o.speed}× with ${plural(shown, 'photo')}${o.songs.length ? ' and your music' : ''}${turns.length > 1 ? `, following ${plural(turns.length, 'person').replace('persons', 'people')} in turn` : ''}. Only photos in the animation go in, so the size stays the same however many you loaded.`),
+    h('p', { className: 'note' }, `Runs ${clock(seconds)} at ${o.speed}× with ${plural(shown, 'photo')}${o.songs.length ? ' and your music' : ''}${turns.length > 1 ? `, following ${plural(turns.length, 'person').replace('persons', 'people')} in turn` : all ? ', following everyone' : ''}. Only photos in the animation go in, so the size stays the same however many you loaded.`),
     o.songs.length > 0 && h('p', { className: 'note' }, 'If you post it online, sites like YouTube and Instagram may mute or block songs you do not hold the rights to.'),
     h('fieldset', {}, h('legend', {}, 'Video'), h('div', { className: 'pick' }, (Object.keys(QUALITY) as Quality[]).map(q => option(q, QUALITY[q].label, mb(plan(seconds, q, o.songs.length > 0).mb), q === 'standard'))),
       h('label', { htmlFor: 'out-shape' }, 'Shape', shape),

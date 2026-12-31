@@ -248,7 +248,8 @@ export function buildTrip(photos: Photo[], edits: Edits, lap = 0): Trip {
   const banned = (v: Visit) => included(v, edits) === false;
   const major = joinNeighbours(raw.filter(v => v.density >= enough || forced(v)), R, apart);
   const pool = major.length ? major : raw;
-  const autoTarget = Math.min(pool.length, MAX_AUTO_STOPS);
+  // Trips typed in are all wanted, so they take nothing from what there is for photos.
+  const autoTarget = Math.min(pool.length, MAX_AUTO_STOPS + pool.filter(v => v.photos.some(p => p.ghost)).length);
   const want = edits.target ?? autoTarget;
   const ranked = [...pool].sort((a, b) => +forced(b) - +forced(a) || b.density - a.density);
   const keep = new Set(ranked.slice(0, Math.max(want, ranked.filter(forced).length)).filter(v => !banned(v)));

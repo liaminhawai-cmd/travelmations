@@ -34,7 +34,7 @@ export function plot(stops: Stop[]): Promise<void> | null {
   stops.forEach((b, i) => {
     const here = `${b.lat.toFixed(3)},${b.lon.toFixed(3)}`, at = (s: Stop) => ({ lat: s.lat, lon: s.lon }), a = stops[i - 1];
     get(here, { within: at(b) }, () => { const w = known.get(here) as Within | undefined; if (w) b.within = { state: (w.state = one(w.state)), town: (w.town = one(w.town)) }; });
-    if (!a || b.by === 'plane' || b.by === 'none') return;
+    if (!a || b.by === 'plane' || b.by === 'none' || b.pan) return;
     const key = `${b.by},${a.lat.toFixed(3)},${a.lon.toFixed(3)},${here}`;
     if (b.traced && b.path) { const c = cross(b, `over,${key},${b.path.length},${b.path[b.path.length >> 1]}`, b.path); if (c) jobs.push(c); return; }
     if (b.traced) return;

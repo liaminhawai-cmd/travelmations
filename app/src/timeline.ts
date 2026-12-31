@@ -1,5 +1,5 @@
 import type { Beat, Score } from './beats';
-import { angle, clamp, EARTH_KM } from './geo';
+import { angle, clamp, EARTH_KM, km } from './geo';
 import { NORMAL, times, type Tune } from './tune';
 import type { Photo, Size, Stop } from './types';
 
@@ -60,6 +60,9 @@ export function paginate(shown: Shown[]): Shown[][] {
 
 export const spreadTime = (n: number, stay = 1, ease = 1) => (SETTLE + STAGGER * (n - 1) + LEAVE) * ease + (1.9 + 0.38 * n) * stay;
 
+/** Nobody is travelling, so there is only the distance to cover. */
+const panTime = (a: Stop, b: Stop) => clamp(0.8 + km(a, b) / 7000, 0.8, 2.4);
+const THROUGH = 0.15;
 const flyTime = (a: Stop, b: Stop) => {
   const d = angle(a.lat, a.lon, b.lat, b.lon) * EARTH_KM;
   const back = b.home ? 0.75 : 1;
@@ -74,7 +77,8 @@ export function buildTimeline(stops: Stop[], music?: Music, style: Style = {}): 
   const add = (s: Seg) => { segs.push(s); t += s.dur; };
   add({ kind: 'intro', t0: 0, dur: 3.2 });
   stops.forEach((stop, i) => {
-    if (i) add({ kind: 'fly', t0: t, dur: (style.quick ? HOP : flyTime(stops[i - 1], stop)) * go, from: i - 1, to: i });
+    if (i) add({ kind: 'fly', t0: t, dur: (stop.pan ? panTime(stops[i - 1], stop) : style.quick ? HOP : flyTime(stops[i - 1], stop)) * go, from: i - 1, to: i });
+    if (stop.pan === 'through') { add({ kind: 'stop', t0: t, dur: THROUGH, stop: i, spreads: [] }); return; }
     let u = t + ARRIVE;
     const spreads = paginate(stop.shown).map(items => {
       const s: Spread = { t0: u, dur: spreadTime(items.length, stay, ease), items, enter: items.map((_, i) => i * STAGGER * ease), settle: SETTLE * ease, leave: LEAVE * ease };
@@ -141,6 +145,8 @@ function onTheBeat(stops: Stop[], music: Music, style: Style): Timeline {
   const until = (end: number, s: Record<string, unknown>) => { segs.push({ t0: t, dur: end - t, ...s } as Seg); t = end; };
   until(beats[pick(3.2 * mix(1.25, 0.6, sync), 1.8, true)].t, { kind: 'intro' });
   stops.forEach((stop, i) => {
+    // Moving across to somebody else waits for no beat, so the travelling can land on one.
+    if (i && stop.pan === 'through') { until(t + panTime(stops[i - 1], stop) * go, { kind: 'fly', from: i - 1, to: i }); until(t + THROUGH, { kind: 'stop', stop: i, spreads: [] }); return; }
     if (i) {
       const want = (style.quick ? HOP : flyTime(stops[i - 1], stop) * mix(1.2, 0.75, sync)) * go;
       until(beats[pick(t + want, t + (style.quick ? 0.8 : 1.3) * Math.min(1, go), !style.quick, want * 0.6 * sync)].t, { kind: 'fly', from: i - 1, to: i });

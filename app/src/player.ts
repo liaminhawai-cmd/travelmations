@@ -12,6 +12,7 @@ import { clockOf, spread, trackOf, whereAt, type Bubble, type Track } from './cr
 import { COLOURS, initials } from './faces';
 import { blobOf, type Cast } from './people';
 import { EARTH_KM, angle, clamp } from './geo';
+import { drift } from './drift';
 import type { Soundtrack } from './soundtrack';
 import { WEIGHT, segAt, type Seg, type Spread, type Timeline } from './timeline';
 import type { Mode, Photo, Stop } from './types';
@@ -162,7 +163,7 @@ export class Player {
   draw() { this.dirty = true; }
   /** Drops the loaded copy of a picture that has been remade. */
   refresh(id: string) { this.big.get(id)?.close(); this.big.delete(id); this.boxes.clear(); this.draw(); }
-  seek(t: number) { if (this.sound) this.sound.easing = false; this.time = clamp(t, 0, this.tl.dur); this.look = { lat: 0, lon: 0, z: 1 }; this.draw(); this.onTick(); }
+  seek(t: number) { if (this.sound) this.sound.moved = true; this.time = clamp(t, 0, this.tl.dur); this.look = { lat: 0, lon: 0, z: 1 }; this.draw(); this.onTick(); }
   play() { if (!this.tl.dur) return; const over = this.time >= this.tl.dur - 0.05; if (over) this.time = 0; if (!this.time) this.onStart(over); this.look = { lat: 0, lon: 0, z: 1 }; this.playing = true; this.selected = null; this.draw(); this.onTick(); }
   pause() { this.playing = false; this.draw(); this.onTick(); }
   toggle() { if (this.playing) this.pause(); else this.play(); }
@@ -188,14 +189,15 @@ export class Player {
   }
 
   private frame = (now: number) => {
-    const dt = Math.min(0.1, (now - this.last) / 1000);
+    // A song goes on through a slow moment, so the pictures must too.
+    const dt = Math.min(this.sound?.on && this.mode === 'trip' ? 1 : 0.1, (now - this.last) / 1000);
     this.last = now;
     if (this.playing) {
       this.time += dt * (this.mode === 'landing' ? 1 : this.speed);
       if (this.sound?.on && this.mode === 'trip') {
         const left = (this.tl.dur - this.time) / this.speed;
         const ahead = this.sound.follow(this.time / this.speed, this.loop || this.next ? 1 : clamp(left / 2.5, 0, 1));
-        if (ahead !== null) this.time = Math.max(0, this.time + (this.sound.easing ? clamp(ahead / 0.4, -1, 1) * 0.45 * dt : clamp(ahead, -0.05, 0.05) * 0.2) * this.speed);
+        if (ahead !== null) this.time = Math.max(0, this.time + drift(ahead, dt) * this.speed);
       }
       if (this.time >= this.tl.dur) { if (this.mode === 'landing') this.time = 0; else if (this.loop || this.next) { this.time = 0; this.onLap(); } else { this.time = this.tl.dur; this.playing = false; } }
       this.dirty = true;

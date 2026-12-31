@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { drift } from '../app/src/drift';
 import { cameraAt, layout, stopZooms } from '../app/src/camera';
 import { buildTimeline, type Music } from '../app/src/timeline';
 import { NORMAL, allAt, overall, syncAt, type Tune } from '../app/src/tune';
@@ -52,4 +53,12 @@ describe('feel', () => {
       }
     }
   });
+});
+
+it('brings the pictures level with the song without ever running backwards', () => {
+  for (const [ahead, dt] of [[3, 0.016], [-3, 0.016], [8, 0.3], [-0.3, 0.3], [0.5, 0.5]]) {
+    let a = ahead, t = 0;
+    while (Math.abs(a) > 0.05 && t < 30) { const d = drift(a, dt); expect(dt + d).toBeGreaterThan(0); expect(Math.abs(d)).toBeLessThanOrEqual(Math.abs(a)); a -= d; t += dt; }
+    expect(t).toBeLessThan(9);
+  }
 });

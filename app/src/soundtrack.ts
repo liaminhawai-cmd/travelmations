@@ -18,8 +18,8 @@ export class Soundtrack {
   /** The browser wants a tap before it will make a sound. */
   blocked = false;
 
-  /** The pictures were timed again under a playing song. They catch up with it; it is never moved. */
-  easing = false;
+  /** Set when somebody has gone to another moment. Nothing else moves a playing song: the pictures catch up with it. */
+  moved = false;
 
   constructor() {
     this.el.preload = 'auto';
@@ -32,7 +32,7 @@ export class Soundtrack {
     this.urls = songs.map(s => URL.createObjectURL(s.blob));
     this.lengths = songs.map(s => s.duration);
     this.arrange(plan);
-    this.i = -1; this.offset = 0; this.blocked = false; this.easing = false;
+    this.i = -1; this.offset = 0; this.blocked = false; this.moved = false;
     if (!songs.length) this.el.removeAttribute('src');
   }
   /** Changes what comes next, without touching what is playing. */
@@ -42,6 +42,7 @@ export class Soundtrack {
     this.starts = plan.order.map(s => { const at = this.length; this.length += this.lengths[s]; return at; });
     this.back = plan.back === null ? null : this.starts[plan.back] ?? 0;
     if (this.i < 0) return;
+    if (this.el.ended) this.moved = true;
     this.i = plan.order.indexOf(now);
   }
   /** How far through the songs it is, if it has begun. */
@@ -71,17 +72,18 @@ export class Soundtrack {
     this.el.volume = Math.max(0, Math.min(1, this.volume * fade));
     const at = this.at(seconds + this.offset);
     // Before the first song, or after the last.
-    if (at === null || at < 0) { this.hold(); return null; }
+    if (at === null || at < 0) { this.hold(); this.moved = true; return null; }
     let ahead = (this.i < 0 ? -1e9 : this.starts[this.i] + this.el.currentTime) - at;
     if (this.back !== null && this.i >= 0) { const round = this.length - this.back; if (ahead > round / 2 && at >= this.back) ahead -= round; else if (ahead < -round / 2 && at + ahead >= this.back) ahead += round; }
-    if (Math.abs(ahead) > 4) this.easing = false; else if (Math.abs(ahead) < 0.05) this.easing = false;
-    if (this.el.paused || (!this.easing && Math.abs(ahead) > 0.4)) {
-      if (this.starting || (this.el.ended && this.back === null && this.i === this.starts.length - 1 && Math.abs(ahead) < 0.4)) return null;
-      if (this.i < 0 || (!this.easing && Math.abs(ahead) > 0.06)) {
+    if (this.el.paused || this.moved || this.i < 0) {
+      // At the end of a song, what comes next is already on its way.
+      if (this.starting || (this.el.ended && !this.moved)) return null;
+      if (this.i < 0 || (this.moved && Math.abs(ahead) > 0.06)) {
         let i = this.starts.length - 1;
         while (i > 0 && at < this.starts[i]) i--;
         this.cue(i, at - this.starts[i]);
       }
+      this.moved = false;
       this.start();
       return null;
     }

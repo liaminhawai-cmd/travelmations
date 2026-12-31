@@ -1,4 +1,5 @@
 import type { Tune } from './tune';
+import type { Watch } from './together';
 import type { Pass, Within } from './areas';
 
 export type Mode = 'plane' | 'car' | 'train' | 'bus' | 'ferry' | 'bike' | 'walk' | 'none';
@@ -66,7 +67,7 @@ export interface Stay { id: string; lat: number; lon: number; label: string; fro
 export interface Step { id: string; name: string; lat: number; lon: number; year: number; by: Mode; path?: [number, number][]; note?: string; /** When exactly, where that is known, and how to put it. */ span?: [number, number]; dates?: string }
 
 /** `lead` is whether the camera follows them, unless it is false. `changed` settles which of two copies is newer. */
-export interface Me { id: string; name?: string; born?: number; died?: number; face?: string; lead?: boolean; changed?: number }
+export interface Me { id: string; name?: string; born?: number; died?: number; face?: string; lead?: boolean; changed?: number; /** When each detail was changed, by the names merge.ts gives them. */ at?: Record<string, number[]> }
 
 /** Everything the user changed, kept apart from the photos so it can be undone or reset. */
 export interface Edits {
@@ -94,6 +95,8 @@ export interface Edits {
   unfold?: boolean;
   /** Short hops, with no pause at places without photos. */
   quick?: boolean;
+  /** What the camera does when there is more than one person. */
+  watch?: Watch;
   /** How it moves, where that has been changed. */
   tune?: Tune;
   /** Whose journey this is, for when it is put together with others. */
@@ -152,6 +155,10 @@ export interface Stop extends Visit {
   within?: Within;
   /** Everywhere gone through over land to get here, which lights up too. */
   over?: Pass[];
+  /** When following everyone: whose stop this is, and its key there. */
+  who?: string; own?: string;
+  /** The camera only moves across to here, with nobody travelling: to pick somebody up, or to stay. */
+  pan?: 'through' | 'to';
   /** Looked for one and there was none. */
   pathless?: boolean;
 }

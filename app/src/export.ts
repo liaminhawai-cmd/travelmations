@@ -1,7 +1,8 @@
 import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec } from 'mediabunny';
 import { evenly } from './network';
 import type { Plan } from './beats';
-import { onward, pack, runs, titleOf, type Cast } from './people';
+import { onward, pack, titleOf, type Cast } from './people';
+import { showing, type Watch } from './together';
 import type { Song } from './music';
 import { SOUND_RATE, frameSize, plan, type Quality, type Shape } from './presets';
 import { tilesFor, Earth } from './earth';
@@ -17,7 +18,7 @@ export interface Made { blob: Blob; name: string }
 const fileName = (title: string, ext: string) => (title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Trip') + '.' + ext;
 
 /** What to play and how to cut to it. */
-export interface Look extends Style { /** Everyone on the map. */ everyone: Cast[]; speed: number; plain: boolean; songs: Song[]; plan: Plan; music?: Music }
+export interface Look extends Style { /** Everyone on the map. */ everyone: Cast[]; watch?: Watch; /** Whose story, when it stays on one person. */ who?: string; speed: number; plain: boolean; songs: Song[]; plan: Plan; music?: Music }
 
 /** The playlist as one stretch of sound, going round to fill the time and fading out at the end. */
 async function mixdown(songs: Song[], { order, back }: Plan, seconds: number, fade: boolean): Promise<AudioBuffer> {
@@ -43,18 +44,18 @@ function slice(b: AudioBuffer, from: number, to: number) {
 
 /** Every run in order, each cut to wherever the songs have got to by then. */
 export function schedule(o: Look) {
-  const leads = runs(o.everyone), list: { p: Cast; tl: Timeline; from: number }[] = [];
+  const leads = showing(o.everyone, o.watch, o.who), list: { p: Cast; tl: Timeline; from: number }[] = [];
   let at = 0;
   for (const p of leads) { const tl = buildTimeline(p.stops, o.music && { ...o.music, offset: o.music.score ? onward(o.music.score, at) : at }, o); list.push({ p, tl, from: at }); at += tl.dur / o.speed; }
   return { runs: list, seconds: at };
 }
 /** One person's journey keeps its own name. Together, they go by who is in it. */
-export function nameOf(everyone: Cast[]) {
-  const leads = runs(everyone), n = leads.map(p => p.name).filter(Boolean);
+export function nameOf(o: Pick<Look, 'everyone' | 'watch' | 'who'>) {
+  const leads = showing(o.everyone, o.watch, o.who), n = leads.map(p => p.name).filter(Boolean);
   return leads.length > 1 && n.length ? (n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0]) : leads[0]?.title || 'Your trip';
 }
 export async function makeVideo(o: Look & { quality: Quality; shape: Shape }, progress: Progress, signal: AbortSignal): Promise<Made> {
-  const plot = schedule(o), { seconds } = plot, title = nameOf(o.everyone), { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
+  const plot = schedule(o), { seconds } = plot, title = nameOf(o), { width, height } = frameSize(o.quality, o.shape), { bitrate } = plan(seconds, o.quality);
   if (typeof VideoEncoder === 'undefined') throw new Error('This browser cannot make videos. Use a current Chrome, Edge or Safari, or export a web page instead.');
   // H.264 plays on everything. At 4K the newer ones look far better for the same size.
   const mp4 = await getFirstEncodableVideoCodec(o.quality === 'uhd' ? ['hevc', 'avc'] : ['avc', 'hevc'], { width, height, bitrate });
@@ -101,10 +102,12 @@ export async function makeVideo(o: Look & { quality: Quality; shape: Shape }, pr
   } finally { player.dispose(); }
 }
 
-const PAGE_MB = 20;
+/** For photos, for each person who has some, so that a page passed round a family has room for everybody’s. */
+const PAGE_MB = 20, MOST_MB = 80;
+const photoMb = (all: Cast[]) => Math.min(MOST_MB, PAGE_MB * Math.max(1, all.filter(p => p.stops.some(s => s.shown.length)).length));
 export const shownCount = (all: Cast[]) => all.reduce((n, p) => n + p.stops.reduce((n, s) => n + s.shown.length, 0), 0);
 /** Room for the photos is shared out, so more photos means lighter ones, not a bigger page. */
-export const pageMb = (all: Cast[], songs: Song[]) => Math.min(PAGE_MB, shownCount(all) * 0.16) + 5 + songs.reduce((n, s) => n + songBytes(s) * 1.34e-6, 0);
+export const pageMb = (all: Cast[], songs: Song[]) => Math.min(photoMb(all), shownCount(all) * 0.16) + 5 + songs.reduce((n, s) => n + songBytes(s) * 1.34e-6, 0);
 /** Songs heavier than a decent MP3 are squeezed before going into a page. */
 const heavy = (s: Song) => s.blob.size / Math.max(1, s.duration) > 30_000;
 const songBytes = (s: Song) => (heavy(s) ? (s.duration * SOUND_RATE) / 8 : s.blob.size);
@@ -132,9 +135,9 @@ async function shrink(b: Blob, side: number, q: number): Promise<string> {
 const text = async (url: string) => { const r = await fetch(url); if (!r.ok) throw new Error('Could not load ' + url); return r.text(); };
 
 export async function makePage(o: Look, progress: Progress, signal: AbortSignal): Promise<Made> {
-  const leads = runs(o.everyone), stops = leads.flatMap(p => p.stops), title = nameOf(o.everyone);
+  const leads = showing(o.everyone, o.watch, o.who), stops = leads.flatMap(p => p.stops), title = nameOf(o);
   const files: Packed['files'] = {}, names = new Map<Photo, string>();
-  const room = (PAGE_MB * 1e6) / Math.max(1, shownCount(o.everyone));
+  const room = (photoMb(o.everyone) * 1e6) / Math.max(1, shownCount(o.everyone));
   const jobs: (() => Promise<void>)[] = [];
   // Everybody's, so that the page can be carried on with, though only some are seen playing.
   for (const p of o.everyone) for (const s of p.stops) for (const { photo } of s.shown) {
@@ -142,6 +145,8 @@ export async function makePage(o: Look, progress: Progress, signal: AbortSignal)
     names.set(photo, name);
     jobs.push(async () => {
       if (!photo.view) return;
+      // One that came out of a page like this goes in as it is, or it would get worse each time it was passed on.
+      if (photo.view.type === 'image/jpeg' && photo.view.size * 1.34 <= room) { const b = await createImageBitmap(photo.view), fits = Math.max(b.width, b.height) <= 1280; b.close(); if (fits) { files[name] = await dataUri(photo.view); return; } }
       for (const [side, q] of [[1280, 0.76], [1024, 0.7], [820, 0.62], [640, 0.55]]) { files[name] = await shrink(photo.view, side, q); if (files[name].length <= room) break; }
     });
   }
@@ -156,9 +161,9 @@ export async function makePage(o: Look, progress: Progress, signal: AbortSignal)
   for (const s of stops) for (const p of s.over ?? []) areas[p.area.id] = p.area.polys;
   const packed: Packed = {
     areas,
-    title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, files,
+    title, speed: o.speed, plain: o.plain, unfold: o.unfold, quick: o.quick, tune: o.tune, watch: o.watch, who: o.who, files,
     songs: o.songs.map((s, i) => ({ file: 'song' + i, duration: s.duration })), plan: o.plan, music: o.music && { ...o.music, offset: 0 },
-    people: o.everyone.map(p => pack(p, x => (files[names.get(x)!] ? names.get(x) : undefined), leads.includes(p))),
+    people: o.everyone.map(p => pack(p, x => (files[names.get(x)!] ? names.get(x) : undefined), o.watch === 'all' || leads.includes(p))),
   };
   const script = await text('./assets/viewer.js'), esc = title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc}</title><meta name="viewport" content="width=device-width,initial-scale=1">

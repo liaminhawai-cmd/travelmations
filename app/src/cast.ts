@@ -1,7 +1,9 @@
 import { h, $ } from './dom';
 import { placeField, type Known } from './details';
 import { thumbUrl, picture } from './images';
+import type { Clash, Said } from './merge';
 import type { Cast } from './people';
+import { WATCH, type Watch } from './together';
 import { TEMPLATE, type Spot } from './family';
 
 import { COLOURS, initials } from './faces';
@@ -16,6 +18,7 @@ type Change = { name?: string; born?: number; died?: number; face?: string; lead
 export interface CastHost {
   people(): Cast[]; on(): string; colour(p: Cast): string;
   set(id: string, change: Change): void; edit(id: string): void; create(name: string): void;
+  watch(): Watch; setWatch(w: Watch): void;
   remove(id: string): void; bring(): void; close(): void; start(): void;
 }
 export function sheet() {
@@ -26,7 +29,7 @@ export function sheet() {
 
 /** Who is on the map, and which of them the camera follows. */
 export function drawCast(dialog: HTMLDialogElement, host: CastHost) {
-  const all = host.people(), focus = document.activeElement?.id, top = dialog.scrollTop, leads = all.filter(p => p.lead).length, latest = new Date().getFullYear();
+  const all = host.people(), focus = document.activeElement?.id, top = dialog.scrollTop, latest = new Date().getFullYear();
   const row = (p: Cast, i: number) => {
     const year = (id: string, label: string, t: number | undefined, put: (t?: number) => void) => {
       const box = h('input', { id, type: 'number', min: '1800', max: String(latest), placeholder: 'Year', value: t === undefined ? '' : String(new Date(t).getUTCFullYear()), onchange: () => { if (!box.value) put(); else if (+box.value >= 1800 && +box.value <= latest) put(+box.value); } });
@@ -37,17 +40,17 @@ export function drawCast(dialog: HTMLDialogElement, host: CastHost) {
       h('button', { id: `ca-face${i}`, className: 'facebtn', title: 'Choose a face', 'aria-label': `Choose a face for ${p.name || 'this person'}`, onclick: () => askFace($('face') as HTMLDialogElement, p, face => host.set(p.id, { face })) }, faceEl(p, host.colour(p), 56), h('span', {}, p.face ? 'Change' : 'Add face')),
       h('div', { className: 'who' }, h('label', { htmlFor: `ca-name${i}` }, 'Name', name), year(`ca-born${i}`, 'Born', p.born, y => host.set(p.id, { born: y === undefined ? undefined : Date.UTC(y, 0, 1) })), year(`ca-died${i}`, 'Died', p.died, y => host.set(p.id, { died: y === undefined ? undefined : Date.UTC(y, 11, 31) }))),
       h('div', { className: 'does' },
-        h('label', { className: 'tick', htmlFor: `ca-lead${i}` }, h('input', { id: `ca-lead${i}`, type: 'checkbox', checked: p.lead, onchange: (e: Event) => host.set(p.id, { lead: (e.target as HTMLInputElement).checked }) }), 'The camera follows them'),
+        h('label', { className: 'tick', htmlFor: `ca-lead${i}` }, h('input', { id: `ca-lead${i}`, type: 'checkbox', checked: p.lead, onchange: (e: Event) => host.set(p.id, { lead: (e.target as HTMLInputElement).checked }) }), 'Gets a turn on camera'),
         h('button', { id: `ca-edit${i}`, onclick: () => host.edit(p.id) }, 'Edit their journey'),
         all.length > 1 && h('button', { id: `ca-out${i}`, onclick: () => host.remove(p.id) }, 'Remove')));
   };
   const fresh = h('input', { id: 'ca-new', type: 'text', placeholder: 'Name', autocomplete: 'off', onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); make(); } } }), make = () => { if (fresh.value.trim()) host.create(fresh.value.trim()); else fresh.focus(); };
   dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() },
     h('h2', { id: 'kin-title' }, 'People'),
-    all.length ? h('p', { className: 'note' }, leads > 1 ? 'Each person the camera follows gets a run of their own, oldest first. Everybody else moves around in the background on the same dates.' : 'Tick more than one person and each gets a run of their own, oldest first.') : null,
+    all.length > 1 && h('fieldset', { className: 'watching' }, h('legend', {}, 'The camera'), (Object.keys(WATCH) as Watch[]).map(w => h('label', { htmlFor: 'ca-watch-' + w }, h('input', { type: 'radio', name: 'ca-watch', id: 'ca-watch-' + w, checked: host.watch() === w, onchange: () => host.setWatch(w) }), h('span', {}, h('b', {}, WATCH[w][0]), WATCH[w][1])))),
     ...all.map(row),
     h('fieldset', {}, h('legend', {}, 'Add people'),
-      h('p', {}, h('b', {}, 'From their file: '), 'Export, Web page makes a file with everybody in it. Anyone can add that here, change or add to any of it, and send theirs back. Of two copies of a person the newer is kept, with the photos from both.'),
+      h('p', {}, h('b', {}, 'From their file: '), 'Export, Web page makes a file with everybody in it. Anyone can add that here, change or add to any of it, and send theirs back. Changes from both copies are kept, and all the photos. If the same thing was changed in both, you are asked which is right.'),
       h('p', {}, h('b', {}, 'From a spreadsheet: '), 'send the family sheet to relatives. It opens in Excel, Numbers or Google Sheets, and one sheet can hold the whole family. They save it as CSV and send it back.'),
       h('div', { className: 'row start' }, h('button', { id: 'ca-add', type: 'button', className: 'main', onclick: host.bring }, 'Add their files'), h('button', { id: 'ca-sheet', type: 'button', onclick: sheet }, 'Get the family sheet')),
       h('p', {}, h('b', {}, 'By hand: '), 'type a name, then their homes and trips.'), h('div', { className: 'row start' }, fresh, h('button', { id: 'ca-make', type: 'button', onclick: make }, 'Add them'))),
@@ -148,9 +151,32 @@ export function askSame(dialog: HTMLDialogElement, here: Cast, got: Cast): Promi
   return new Promise(ok => {
     const done = (x: boolean) => { dialog.close(); ok(x); }, n = (p: Cast) => p.stops.reduce((n, s) => n + s.shown.length, 0), about = (p: Cast) => `${p.stops.length} places, ${n(p)} photos`;
     dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'fix-title' }, `Is this the same ${got.name}?`),
-      h('p', {}, `There is a ${here.name} here already, with ${about(here)}. The one in the file has ${about(got)}.`), h('p', { className: 'note' }, 'If they are the same, the homes, trips and photos from both are put together.'),
+      h('p', {}, `There is a ${here.name} here already, with ${about(here)}. The one in the file has ${about(got)}.`), h('p', { className: 'note' }, 'If they are the same, the trips and photos from both are put together, and you are asked about anything that does not agree.'),
       h('div', { className: 'end' }, h('button', { type: 'button', className: 'left', onclick: () => done(false) }, 'Someone else'), h('button', { type: 'button', id: 'same-yes', className: 'main', onclick: () => done(true) }, 'The same person'))));
     dialog.oncancel = e => { e.preventDefault(); done(false); };
     dialog.showModal();
+  });
+}
+
+/** Everything both copies changed, each to be settled by hand or all at once. Null means leave it all as it was. */
+export function askClashes(dialog: HTMLDialogElement, all: { id: string; name: string; clashes: Clash[] }[]): Promise<Map<string, Said> | null> {
+  return new Promise(ok => {
+    const said = new Map(all.map(p => [p.id, new Map() as Said])), total = all.reduce((n, p) => n + p.clashes.length, 0), done = (x: Map<string, Said> | null) => { dialog.close(); ok(x); };
+    const go = h('button', { type: 'button', id: 'cl-go', className: 'main', onclick: () => done(said) }), left = () => { const n = total - [...said.values()].reduce((n, m) => n + m.size, 0); go.disabled = n > 0; go.textContent = n ? `${n} left to choose` : 'Put them together'; };
+    const every = (theirs: boolean) => { for (const p of all) for (const c of p.clashes) said.get(p.id)!.set(c.key, theirs); dialog.querySelectorAll<HTMLInputElement>('input[type=radio]').forEach(r => { r.checked = (r.value === 'file') === theirs; }); left(); };
+    let n = 0;
+    const row = (id: string, c: Clash) => {
+      const i = n++, side = (theirs: boolean) => h('label', { htmlFor: `cl-${i}${theirs ? 'b' : 'a'}` }, h('input', { type: 'radio', id: `cl-${i}${theirs ? 'b' : 'a'}`, name: 'cl-' + i, value: theirs ? 'file' : 'here', onchange: () => { said.get(id)!.set(c.key, theirs); left(); } }),
+        h('span', {}, h('b', {}, theirs ? 'In the file' : 'Here now'), c.faces?.[+theirs] ? h('img', { className: 'face', src: c.faces[+theirs]!, alt: '', width: 48, height: 48 }) : theirs ? c.theirs : c.mine));
+      return h('div', { className: 'clash', role: 'radiogroup', 'aria-label': c.what }, h('div', { className: 'what' }, c.what), side(false), side(true));
+    };
+    dialog.replaceChildren(h('form', { method: 'dialog', onsubmit: (e: Event) => e.preventDefault() }, h('h2', { id: 'fix-title' }, 'Changed in both copies'),
+      h('p', {}, `${total === 1 ? 'One detail was' : `${total} details were`} changed here and in the file, in different ways. Choose which to keep. Everything else goes together by itself, and all photos from both are kept.`),
+      h('div', { className: 'row start' }, h('button', { type: 'button', id: 'cl-file', onclick: () => every(true) }, 'Use the file for all'), h('button', { type: 'button', id: 'cl-here', onclick: () => every(false) }, 'Keep what is here for all')),
+      ...all.flatMap(p => [h('h3', {}, p.name || 'Someone without a name'), ...p.clashes.map(c => row(p.id, c))]),
+      h('div', { className: 'end' }, h('button', { type: 'button', id: 'cl-no', className: 'left', onclick: () => done(null) }, 'Cancel, change nothing'), go)));
+    left();
+    dialog.oncancel = e => { e.preventDefault(); done(null); };
+    dialog.showModal(); dialog.scrollTop = 0;
   });
 }

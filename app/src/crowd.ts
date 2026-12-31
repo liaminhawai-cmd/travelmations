@@ -54,7 +54,7 @@ export function trackOf(p: { stops: Stop[]; born?: number; died?: number }, cloc
   for (const s of stops.slice(1)) {
     latest = Math.max(latest, s.span![0]);
     const last = moves.at(-1), at0 = last?.b ?? start;
-    const mate = legs.findIndex((l, i) => { const to = lead!.stops[l.to]; return i >= rode && !!to.span && Math.abs(to.span[0] - s.span![0]) <= TOGETHER && near(to, s) && near(lead!.stops[l.from], at0) && km(to, at0) > 3; });
+    const mate = legs.findIndex((l, i) => { const to = lead!.stops[l.to]; return i >= rode && !!to.span && !to.pan && Math.abs(to.span[0] - s.span![0]) <= TOGETHER && near(to, s) && near(lead!.stops[l.from], at0) && km(to, at0) > 3; });
     if (mate >= 0) {
       const l = legs[mate], t0 = l.t0, t1 = l.t0 + l.dur;
       rode = mate + 1;

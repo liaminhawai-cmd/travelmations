@@ -6,11 +6,12 @@ import { Soundtrack } from './soundtrack';
 import type { Plan } from './beats';
 import type { Music } from './timeline';
 import type { Tune } from './tune';
+import { showing, type Watch } from './together';
 import type { Photo, Stop } from './types';
-import { blobOf as blob, onward, runs, titleOf, type Cast, type PackedPerson } from './people';
+import { blobOf as blob, onward, titleOf, type Cast, type PackedPerson } from './people';
 
 export interface Packed {
-  title: string; speed: number; plain: boolean; unfold?: boolean; quick?: boolean; tune?: Tune;
+  title: string; speed: number; plain: boolean; unfold?: boolean; quick?: boolean; tune?: Tune; watch?: Watch; who?: string;
   songs: { file: string; duration: number }[]; plan: Plan; music?: Music;
   /** Pictures, songs and map tiles by name, as data: addresses. */
   files: Record<string, string>;
@@ -27,7 +28,7 @@ const everyone = trip.people.map((p): Cast => ({ ...p, stops: p.stops.map((s, i)
   ...s, within: { state: areas.get(s.state!), town: areas.get(s.town!) }, over: s.over?.map(p => ({ ...p, area: areas.get(p.id)! })), key: p.id + i, density: 0, photos: { length: s.count },
   shown: s.shown.map(x => { const b = blob(trip.files[x.file]); return { size: x.size, photo: { id: x.file, aspect: x.aspect, view: b, thumb: b } as Photo }; }),
 }) as unknown as Stop) }));
-const turns = runs(everyone), titled = turns.length > 1;
+const turns = showing(everyone, trip.watch, trip.who), titled = turns.length > 1;
 let turn = 0;
 
 const player = new Player(document.querySelector('canvas')!);
@@ -48,6 +49,7 @@ if (trip.songs.length) {
     const now = sound.offset + player.tl.dur / trip.speed;
     turn = (turn + 1) % turns.length;
     sound.offset = !turn && trip.plan.back === null ? 0 : trip.music ? onward(trip.music.score, now) : now;
+    if (!sound.offset) sound.moved = true;
     run(sound.offset);
   };
   const check = () => { button.hidden = !sound.blocked; };

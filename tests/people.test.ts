@@ -5,7 +5,10 @@ import { clockOf, dateAt, spread, timeAt, trackOf, whereAt } from '../app/src/cr
 import { TEMPLATE, findPlace, parseCsv, parseWhen, peopleFrom, placesIn, readSheet } from '../app/src/family';
 import { loadWorld } from '../app/src/geography';
 import { setPlaces } from '../app/src/places';
-import { cast, combine, merge, pack, runs, unpack, type Person } from '../app/src/people';
+import { combine, join, mark, merge } from '../app/src/merge';
+import { yearsOf } from '../app/src/columns';
+import { together, showing } from '../app/src/together';
+import { cast, pack, runs, unpack, type Person } from '../app/src/people';
 import type { Photo } from '../app/src/types';
 import { buildTimeline } from '../app/src/timeline';
 
@@ -128,13 +131,97 @@ describe('several people at once', () => {
   });
   it('puts together two separate write-ups of one person without losing either', () => {
     const typed = people()[0], own: Person = { life: { pick: {}, size: {}, stops: {}, me: { id: 'c', name: 'Joan', changed: Date.now() + 1 } }, photos: snaps() };
-    for (const both of [combine(typed, own), combine(own, typed)]) {
+    for (const both of [combine(typed, own).person, combine(own, typed).person]) {
       expect(both.life.homes!.map(h => h.name)).toEqual(['Ballarat', 'Geelong', 'Cairns']);
       expect(both.photos.length).toBe(own.photos.length);
       const names = cast(both).stops.map(s => s.name);
       for (const n of ['Ballarat', 'Rome', 'Cairns', 'Sydney', 'Brisbane']) expect(names).toContain(n);
       expect(cast(both).lead).toBe(true);
     }
+  });
+  describe('two copies of one person', () => {
+    const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+    let clock = Date.UTC(2030, 0, 1);
+    const edit = (p: Person, f: (e: Person['life']) => void): Person => { const life = copy(p.life); f(life); mark(p.life, life, (clock += 60_000)); return { ...p, life }; };
+    const send = (p: Person): Person => unpack(page({ files: {}, people: [pack(cast(p), () => undefined, true)] }))[0];
+    const start = () => send(edit(led(people()[0]), e => { e.title = 'Joan'; }));
+    const homes = (p: Person) => p.life.homes!.map(h => h.name);
+    it('keeps what each side changed when they changed different things', () => {
+      const base = start(), here = edit(edit(base, e => { e.homes![1].name = 'Colac'; }), e => { e.legs = { ...e.legs, [e.stays![0].id]: 'ferry' }; });
+      const there = send(edit(base, e => { e.homes![2].name = 'Mossman'; e.stays!.push({ id: 'new', lat: 48.9, lon: 2.35, label: 'Paris, France', from: Date.UTC(1980, 4, 1), to: Date.UTC(1980, 4, 9), precision: 'day' }); }));
+      for (const { person, clashes } of [join(here, there), join(there, here)]) {
+        expect(clashes).toEqual([]);
+        expect(homes(person)).toEqual(['Ballarat', 'Colac', 'Mossman']);
+        expect(person.life.stays!.map(s => s.label)).toContain('Paris, France');
+        expect(person.life.legs![base.life.stays![0].id]).toBe('ferry');
+      }
+    });
+    it('lists what both changed, and does as it is told', () => {
+      const base = start(), here = edit(base, e => { e.homes![1].name = 'Colac'; }), there = send(edit(base, e => { e.homes![1].name = 'Lorne'; e.title = 'Mum'; })), { clashes } = join(here, there);
+      expect(clashes).toHaveLength(1);
+      expect(clashes[0]).toMatchObject({ what: 'A home', mine: 'Colac, from 1956', theirs: 'Lorne, from 1956' });
+      const mine = join(here, there, new Map([[clashes[0].key, false]])).person, theirs = join(here, there, new Map([[clashes[0].key, true]])).person;
+      expect(homes(mine)[1]).toBe('Colac'); expect(homes(theirs)[1]).toBe('Lorne');
+      // The change nobody argued about comes along either way.
+      expect(mine.life.title).toBe('Mum');
+      // Sent back, the answer stands and nobody is asked again.
+      const back = join(there, send(mine));
+      expect(back.clashes).toEqual([]); expect(homes(back.person)[1]).toBe('Colac');
+      expect(join(mine, there).clashes).toEqual([]); expect(homes(join(mine, there).person)[1]).toBe('Colac');
+    });
+    it('does not ask when one change was made knowing of the other', () => {
+      const one = edit(start(), e => { e.homes![1].name = 'Colac'; }), two = edit(edit(send(one), e => { e.homes![1].name = 'Lorne'; }), e => { e.homes![1].name = 'Torquay'; });
+      expect(join(one, send(two))).toMatchObject({ clashes: [] }); expect(homes(join(one, send(two)).person)[1]).toBe('Torquay');
+      expect(homes(join(two, send(one)).person)[1]).toBe('Torquay');
+    });
+    it('lets things stay taken out, and asks if the other side changed them', () => {
+      const base = start(), gone = edit(base, e => { e.stays = []; });
+      expect(join(gone, send(edit(base, e => { e.title = 'Later'; }))).person.life.stays ?? []).toEqual([]);
+      const { clashes } = join(gone, send(edit(base, e => { e.stays![0].label = 'Milan, Italy'; })));
+      expect(clashes).toMatchObject([{ what: 'A trip', mine: 'Taken out' }]);
+    });
+    it('does not lose changes made before changes were dated', () => {
+      const base = start(), old = copy(base); old.life.homes![1].name = 'Colac'; old.life.legs = { x: 'bus' }; delete old.life.me.at; old.life.me.changed = 1000;
+      const there = copy(base); there.life.me.at = {}; there.life.me.changed = clock + 1e9;
+      const { person, clashes } = join(old, there);
+      expect(clashes).toEqual([]); expect(homes(person)[1]).toBe('Colac'); expect(person.life.legs).toEqual({ x: 'bus' });
+    });
+    it('asks about homes when two separate write-ups disagree', () => {
+      const other: Person = { life: { pick: {}, size: {}, stops: {}, homes: [{ id: 'q', from: null, lat: -38, lon: 145, name: 'Lorne', country: 'Australia' }], me: { id: 'z', name: 'Joan', at: {} } }, photos: [] };
+      const { clashes } = combine(people()[0], other);
+      expect(clashes).toMatchObject([{ key: 'homes', mine: 'Ballarat, Geelong, Cairns', theirs: 'Lorne' }]);
+      expect(homes(combine(people()[0], other, new Map([['homes', true]])).person)).toEqual(['Lorne']);
+    });
+  });
+  it('follows everyone as one story, in order, with nobody jumping', () => {
+    const all = people().map(cast), us = together(all), first = us.stops[0];
+    expect(first).toMatchObject({ name: 'Ballarat', note: 'Joan born in Ballarat' });
+    us.stops.reduce((t, s) => { expect(s.span![0]).toBeGreaterThanOrEqual(t); return s.span![0]; }, -Infinity);
+    // Whoever travels sets off from where the camera is.
+    const moves = all.flatMap(p => p.stops.slice(1).map((s, i) => [p.stops[i].name, s.name].join('>')));
+    const seen = us.stops.flatMap((s, i) => (i && !s.pan ? [[us.stops[i - 1].name, s.name].join('>')] : []));
+    expect([...seen].sort()).toEqual([...moves].sort());
+    expect(us.stops.find(s => s.name === 'Tokyo')!.note).toMatch(/^Pat: /);
+    const tl = buildTimeline(us.stops), k = trackOf(all[1], clockOf(us.stops, tl), { stops: us.stops, tl })!;
+    expect(k.moves.every(m => m.ride)).toBe(true);
+  });
+  it('takes people who travelled together once, and names them all', () => {
+    const [joan] = people(), twin: Person = { ...joan, life: { ...joan.life, me: { ...joan.life.me, id: 'twin', name: 'Jean' } } }, one = cast(joan).stops.length, us = together([cast(joan), cast(twin)]);
+    expect(us.stops.length).toBe(one);
+    expect(us.stops.find(s => s.name === 'Rome')!.note).toMatch(/^Joan and Jean: /);
+    expect(showing([cast(joan), cast(twin)], 'one', 'twin').map(p => p.name)).toEqual(['Jean']);
+    expect(showing([cast(joan)], 'all').map(p => p.name)).toEqual(['Joan']);
+  });
+  it('sets everyone out by year, one trip as one thing', () => {
+    const [joan, pat] = people().map(cast), y = yearsOf(joan, [joan, pat, { ...joan, id: 'j2', name: 'Jean' }]);
+    expect([...y].map(([year, l]) => [year, l.map(e => (e.moved ? 'home ' : '') + e.text).join()])).toEqual([[1938, 'home Ballarat'], [1956, 'home Geelong'], [1972, 'Rome'], [1990, 'home Cairns']]);
+    expect(y.get(1972)![0].with.map(p => p.name)).toEqual(['Jean']);
+  });
+  it('shows photos however many trips were typed in', () => {
+    const y = Date.UTC(1980, 0, 1), stays = Array.from({ length: 120 }, (_, i) => ({ id: 's' + i, lat: 40 + (i % 5) * 3, lon: 10 + (i % 7) * 4, label: `Town ${i}`, from: y + i * 90 * 864e5, to: y + (i * 90 + 5) * 864e5, precision: 'day' as const }));
+    const p: Person = { life: { pick: {}, size: {}, stops: {}, homes: people()[0].life.homes, stays, me: { id: 'c', name: 'Joan' } }, photos: snaps() };
+    const seen = (o: Person) => cast(o).stops.flatMap(s => s.shown).length;
+    expect(seen(p)).toBeGreaterThanOrEqual(seen({ ...p, life: { ...p.life, stays: undefined } }));
   });
   it('spreads faces out without hiding any', () => {
     const at = Array.from({ length: 9 }, () => ({ x: 100, y: 100, r: 16 })), out = spread([{ x: 100, y: 92, r: 22, fixed: true }, ...at]);
@@ -152,7 +239,7 @@ describe('several people at once', () => {
     const bad = { files: { p0: 'javascript:alert(1)' }, people: [{ id: 'x', name: 5, face: 'http://x/y.png', stops: [{ lat: 'a', lon: 1 }, { lat: 1, lon: 2, by: 'rocket', shown: [{ file: 'p0' }] }] }, { id: 'y', life: { homes: [{ lat: 1, lon: 2, name: { a: 1 } }, 7], pick: { a: 'x' }, tune: 5 } }] };
     const [x, y] = unpack(page(bad));
     expect(cast(x)).toMatchObject({ name: '', face: undefined, stops: [{ shown: [] }] });
-    expect(y.life).toEqual({ pick: {}, size: {}, stops: {}, legs: {}, joins: {}, homes: [{ from: null, lat: 1, lon: 2, name: '', country: '' }], me: { id: 'y', lead: false } });
+    expect(y.life).toEqual({ pick: {}, size: {}, stops: {}, legs: {}, joins: {}, homes: [{ from: null, lat: 1, lon: 2, name: '', country: '' }], me: { id: 'y', lead: false, at: { '*': [1] } } });
     expect(() => unpack('<html></html>')).toThrow();
   });
 });

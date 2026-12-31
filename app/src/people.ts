@@ -1,8 +1,6 @@
 import { buildTrip, type Trip } from './trip';
 import { inSongs, type Score } from './beats';
 import { DAY } from './dates';
-import { km } from './geo';
-import { fold } from './places';
 import { NORMAL } from './tune';
 import type { Edits, Home, Me, Mode, Photo, Precision, Size, Stay, Step, Stop } from './types';
 
@@ -12,11 +10,11 @@ export interface Person { life: Edits & { me: Me }; photos: Photo[] }
 export interface Cast { id: string; name: string; born?: number; died?: number; face?: string; lead: boolean; title: string; stops: Stop[]; from?: Person }
 
 /** Settings for the whole show, not for any one person. */
-const STYLE = ['speed', 'sync', 'volume', 'playout', 'plain', 'unfold', 'quick', 'tune'] as const;
+const STYLE = ['speed', 'sync', 'volume', 'playout', 'plain', 'unfold', 'quick', 'tune', 'watch'] as const;
 export const styleOf = (e: Edits): Partial<Edits> => Object.fromEntries(STYLE.filter(k => e[k] !== undefined).map(k => [k, e[k]]));
 export const lifeOf = <T extends Edits>(e: T): T => Object.fromEntries(Object.entries(e).filter(([k]) => !(STYLE as readonly string[]).includes(k))) as T;
 /** What of all this belongs to the person, to tell whether they have been changed. */
-export const inkOf = (e: Edits) => JSON.stringify({ ...lifeOf(e), me: { ...e.me, changed: 0 } });
+export const inkOf = (e: Edits) => JSON.stringify({ ...lifeOf(e), me: { ...e.me, changed: 0, at: 0 } });
 
 const yearOf = (t: number) => new Date(t).getUTCFullYear();
 export function castOf(p: Person, trip: Trip): Cast {
@@ -61,7 +59,7 @@ export interface PackedPerson { id: string; name: string; born?: number; died?: 
 
 const two = (n: number) => +n.toFixed(2);
 /** No finer than the page already says in words: the day for a trip, the month for a home. */
-const blur = (t: number, home?: boolean) => { const d = new Date(t); return home ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) : Math.floor(t / DAY) * DAY; };
+export const blur = (t: number, home?: boolean) => { const d = new Date(t); return home ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) : Math.floor(t / DAY) * DAY; };
 
 /** Stands for a photo without giving away its file name, and comes out the same on every computer. */
 export function short(id: string): string {
@@ -72,11 +70,13 @@ export function short(id: string): string {
   return 'x' + ((4294967296 * (2097151 & b) + (a >>> 0)).toString(16)).padStart(14, '0');
 }
 /** Everything kept by photo, under other names for the photos. Those with no name to go by are dropped. */
-function renamed(e: Edits, name: (id: string) => string | undefined): Edits {
+export function renamed(e: Edits, name: (id: string) => string | undefined): Edits {
   // A return home is known by the photo that comes after it.
   const key = (k: string) => { const i = k.startsWith('home:') ? k.lastIndexOf(':') : -1; return i > 4 ? k.slice(0, i + 1) + (name(k.slice(i + 1)) ?? k.slice(i + 1)) : name(k); };
   const all = <T>(r: Record<string, T> | undefined) => Object.fromEntries(Object.entries(r ?? {}).flatMap(([k, v]) => { const n = key(k); return n ? [[n, v]] : []; }));
-  return { ...e, pick: all(e.pick), size: all(e.size), stops: all(e.stops), legs: e.legs && all(e.legs), joins: e.joins && Object.fromEntries(Object.entries(all(e.joins)).flatMap(([k, v]) => { const n = key(v); return n && n !== k ? [[k, n]] : []; })) };
+  // So are the dates of changes to them.
+  const at = e.me?.at && Object.fromEntries(Object.entries(e.me.at).flatMap(([k, v]) => { const i = k.indexOf(':'), n = /^(pick|size|stop|leg|join|photo):/.test(k) ? key(k.slice(i + 1)) : ''; return n === undefined ? [] : [[n ? k.slice(0, i + 1) + n : k, v]]; }));
+  return { ...e, ...(e.me && { me: { ...e.me, at } }), pick: all(e.pick), size: all(e.size), stops: all(e.stops), legs: e.legs && all(e.legs), joins: e.joins && Object.fromEntries(Object.entries(all(e.joins)).flatMap(([k, v]) => { const n = key(v); return n && n !== k ? [[k, n]] : []; })) };
 }
 
 /** A journey to carry on with elsewhere. Only the photos that are shown go along, so what they settled is written down. */
@@ -104,7 +104,7 @@ function portable(p: Cast, file: (x: Photo) => string | undefined): { life: Edit
     life: {
       ...e, ...born, homes: spot(e.homes), stays: spot(e.stays), script: spot(e.script), base: life.homes || !trip ? spot(e.base) : spot(trip.homes), reach: life.reach ?? trip?.reach,
       pick: { ...e.pick, ...fixed.pick }, size: { ...e.size, ...fixed.size }, stops: { ...fixed.stops, ...e.stops }, legs: { ...e.legs, ...fixed.legs },
-      me: { id: p.id, name: p.name || undefined, face: p.face, lead: p.lead, changed: life.me.changed, born: life.me.born === undefined ? undefined : blur(life.me.born, true), died: p.died === undefined ? undefined : blur(p.died, true) },
+      me: { id: p.id, name: p.name || undefined, face: p.face, lead: p.lead, changed: life.me.changed, at: e.me!.at, born: life.me.born === undefined ? undefined : blur(life.me.born, true), died: p.died === undefined ? undefined : blur(p.died, true) },
     },
   };
 }
@@ -147,7 +147,8 @@ function clean(x: any, p: any, id: string, name: string): Edits & { me: Me } {
     stays: Array.isArray(x.stays) ? list(x.stays).flatMap((s): Stay[] => (spotted(s) && num(s.from) !== undefined ? [{ id: str(s.id), lat: s.lat, lon: s.lon, label: str(s.label), from: s.from, to: Math.max(s.from, num(s.to) ?? s.from), precision: exact(s.precision) ?? 'day', say: exact(s.say) }] : [])) : undefined,
     script: list(x.script).length ? list(x.script).flatMap((s, i): Step[] => (spotted(s) && num(s.year) !== undefined ? [{ id: str(s.id) || 's' + i, name: str(s.name), lat: s.lat, lon: s.lon, year: s.year, by: mode(s.by) ?? 'car', path: line(s.path), note: str(s.note) || undefined, span: pair(s.span), dates: str(s.dates) || undefined }] : [])) : undefined,
     pick: table(x.pick, flag), size: table(x.size, sizeOf), legs: table(x.legs, mode), joins: table(x.joins, v => str(v) || undefined), stops: table(x.stops, v => (v && typeof v === 'object' ? { name: str(v.name) || undefined, include: flag(v.include) } : undefined)),
-    me: { id, name: str(p.name) || name || undefined, born: num(x.me?.born ?? (x.born === undefined ? p.born : undefined)), died: num(p.died), face: image(p.face) ? p.face : undefined, lead: !!p.lead, changed: num(x.me?.changed) },
+    me: { id, name: str(p.name) || name || undefined, born: num(x.me?.born ?? (x.born === undefined ? p.born : undefined)), died: num(p.died), face: image(p.face) ? p.face : undefined, lead: !!p.lead, changed: num(x.me?.changed),
+      at: x.me?.at && typeof x.me.at === 'object' ? table(x.me.at, v => (Array.isArray(v) && v.length && v.every(n => num(n) !== undefined) ? v.slice(-12) as number[] : undefined)) : { '*': [num(x.me?.changed) ?? 1] } },
   };
   return JSON.parse(JSON.stringify(e));
 }
@@ -160,7 +161,7 @@ function read(html: string): any {
 /** How the page was set to look and move. */
 export function styleIn(html: string): Partial<Edits> {
   const p = read(html), on = (x: unknown) => (x === true ? true : undefined), tune = p.tune && Object.keys(NORMAL).every(k => num(p.tune[k]) !== undefined) ? Object.fromEntries(Object.keys(NORMAL).map(k => [k, p.tune[k]])) as unknown as Edits['tune'] : undefined;
-  return JSON.parse(JSON.stringify({ plain: on(p.plain), unfold: on(p.unfold), quick: on(p.quick), speed: num(p.speed) && p.speed >= 0.1 && p.speed <= 10 ? p.speed : undefined, tune }));
+  return JSON.parse(JSON.stringify({ plain: on(p.plain), unfold: on(p.unfold), quick: on(p.quick), speed: num(p.speed) && p.speed >= 0.1 && p.speed <= 10 ? p.speed : undefined, tune, watch: ['one', 'turns', 'all'].includes(p.watch) ? p.watch : undefined }));
 }
 /** Everybody in an exported page. It came from someone else, so nothing in it is taken on trust. */
 export function unpack(html: string, name = ''): Person[] {
@@ -187,27 +188,3 @@ export function unpack(html: string, name = ''): Person[] {
     return script.length ? [{ life: clean({ title: p.title, script, homes, ...pins }, p, id, called), photos }] : [];
   });
 }
-
-// ---------- putting copies together ----------
-/** The same person twice. The newer copy is kept, along with every photo from either, and whatever one knew that the other did not. */
-export function merge(old: Person, got: Person): Person {
-  const here = new Map(old.photos.map(x => [short(x.id), x.id])), extra = got.photos.filter(x => !here.has(short(x.id))), a = old.life.me, b = got.life.me;
-  const newer = (b.changed ?? 0) > (a.changed ?? 0) || (!!extra.length && !old.photos.length), pick = newer ? got.life : old.life, top = newer ? b : a, under = newer ? a : b;
-  const life = { ...(newer ? (renamed(pick, id => here.get(id) ?? id) as Person['life']) : pick) };
-  // Exports give only the month someone was born. If the day is known here, it still is.
-  if (newer && life.born !== undefined && old.life.born !== undefined && blur(old.life.born, true) === blur(life.born, true)) { life.born = old.life.born; life.bornAs = old.life.bornAs; }
-  // Photos an older copy brings are in, but do not change what was chosen.
-  life.me = { ...under, ...Object.fromEntries(Object.entries(top).filter(([, v]) => v !== undefined)), id: b.id, lead: top.lead };
-  return { life, photos: [...old.photos, ...extra].map(x => ({ ...x, who: b.id })) };
-}
-/** One person written up twice, separately. Neither copy came from the other, so what is in only one of them has not been taken out. */
-export function combine(old: Person, got: Person): Person {
-  const both = merge(old, got), [a, b] = [old.life, got.life], top = (b.me.changed ?? 0) > (a.me.changed ?? 0) ? b : a, under = top === b ? a : b;
-  const first = <K extends keyof Edits>(k: K) => top[k] ?? under[k], have = [...(top.stays ?? [])];
-  for (const s of under.stays ?? []) if (!have.some(o => o.id === s.id || (km(o, s) < 25 && o.from <= s.to + 31 * DAY && s.from <= o.to + 31 * DAY))) have.push(s);
-  const table = <T>(k: 'pick' | 'size' | 'stops' | 'legs' | 'joins') => ({ ...under[k], ...top[k], ...both.life[k] }) as Record<string, T>;
-  const life: Person['life'] = { ...both.life, pick: table('pick'), size: table('size'), stops: table('stops'), legs: table('legs'), joins: table('joins'), title: first('title'), script: b.script ?? a.script, homes: top.homes?.length ? top.homes : under.homes ?? top.homes, stays: have.length ? have : undefined, born: first('born'), bornAs: first('bornAs'), me: { ...both.life.me, lead: a.me.lead !== false || b.me.lead !== false, changed: Date.now() } };
-  return { ...both, life: JSON.parse(JSON.stringify(life)) };
-}
-/** Who in the list this is: the same one, or somebody by the same name who may be. */
-export const findSame = (list: Person[], p: Person) => { const i = list.findIndex(o => o.life.me.id === p.life.me.id); return i >= 0 ? { i, sure: true } : { i: p.life.me.name ? list.findIndex(o => o.life.me.name && fold(o.life.me.name) === fold(p.life.me.name!)) : -1, sure: false }; };
